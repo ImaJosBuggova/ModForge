@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.Numerics;
+using Microsoft.Xna.Framework;
 using ModForge.Client.Blocks;
 
 namespace ModForge.Client.WorldGen;

@@ -6,6 +6,7 @@ namespace ModForge.Client.Blocks;
 
 public abstract class Block(ModForge modForge) : Object3D(modForge)
 {
+    public BasicEffect Effect;
     // public Matrix World { get; set; } = Matrix.Identity;
 
     // public Vector3 Position
@@ -21,17 +22,17 @@ public abstract class Block(ModForge modForge) : Object3D(modForge)
     //GraphicsDevice _graphicsDevice;
     VertexBuffer _vertexBuffer;
     IndexBuffer _indexBuffer;
-    BasicEffect _effect;
+    //BasicEffect _effect;
     //Vector3 _position = Vector3.Zero;
 
     public override void Initialize()
     {
         InitializeCube();
-        _effect = new BasicEffect(GraphicsDevice)
-        {
-            VertexColorEnabled = true,
-            LightingEnabled = false
-        };
+        // _effect = new BasicEffect(GraphicsDevice)
+        // {
+        //     VertexColorEnabled = true,
+        //     LightingEnabled = false
+        // };
     }
 
     private void InitializeCube()
@@ -74,14 +75,16 @@ public abstract class Block(ModForge modForge) : Object3D(modForge)
         _indexBuffer.SetData(indices);
     }
     
-    public void Draw(Matrix view, Matrix projection)
+    public void DrawModel(Matrix view, Matrix projection)
     {
+        if(Effect == null) return;
+
         GraphicsDevice.SetVertexBuffer(_vertexBuffer);
         GraphicsDevice.Indices = _indexBuffer;
-        _effect.World = World;
-        _effect.View = view;
-        _effect.Projection = projection;
-        foreach (var pass in _effect.CurrentTechnique.Passes)
+        Effect.World = World;
+        Effect.View = view;
+        Effect.Projection = projection;
+        foreach (var pass in Effect.CurrentTechnique.Passes)
         {
             pass.Apply();
             GraphicsDevice.DrawIndexedPrimitives(
