@@ -5,35 +5,52 @@ using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 
-TcpListener server = new TcpListener(IPAddress.Any, 7777);
-List<TcpClient> clients = new();
+TcpListener server = new(IPAddress.Any, 7777);
+List<TcpClient> clients = new List<TcpClient>();
+object clientsLock = new();
 
 server.Start();
 Console.WriteLine("Server started on port 7777");
 
-Thread acceptThread = new Thread(AcceptClients);
+Thread acceptThread = new(AcceptClients);
 acceptThread.Start();
 
 // Server console loop
 while (true)
 {
     string input = Console.ReadLine();
-    if (input == "/quit")
-    {
-        break;
-    }
+    if (input == "/quit") break;
     Broadcast("[SERVER] " + input);
 }
-    server.Stop();
+
+server.Stop();
+acceptThread.Join();
+
+lock (clientsLock)
+{
+    foreach (var c in clients) c.Close();
+    clients.Clear();
+}
 
 void AcceptClients()
 {
     while (true)
     {
-        TcpClient client = server.AcceptTcpClient();
-        clients.Add(client);
+        TcpClient client;
+        try
+        {
+            client = server.AcceptTcpClient();
+        }
+        catch (SocketException)
+        {
+            // listener stopped -> exit accept loop
+            break;
+        }
+
+        lock (clientsLock) clients.Add(client);
         Console.WriteLine("Client connected");
-        Thread t = new Thread(() => HandleClient(client));
+        Thread t = new(() => HandleClient(client));
+        t.IsBackground = true;
         t.Start();
     }
 }
@@ -54,16 +71,23 @@ void HandleClient(TcpClient client)
             Broadcast(message);
         }
     }
-    catch { }
-    Console.WriteLine("Client disconnected");
-    clients.Remove(client);
-    client.Close();
+    catch (Exception ex)
+    {
+        Console.WriteLine($"Client error: {ex.Message}");
+    }
+    finally
+    {
+        Console.WriteLine("Client disconnected");
+        lock (clientsLock) clients.Remove(client);
+        try { client.Close(); } catch { }
+    }
 }
 
 void Broadcast(string msg)
 {
     byte[] data = Encoding.UTF8.GetBytes(msg);
-    foreach (var c in clients.ToArray())
+
+    foreach (var c in clients)
     {
         try
         {
@@ -71,8 +95,7 @@ void Broadcast(string msg)
         }
         catch
         {
-            c.Close();
-            clients.Remove(c);
+            try { c.Close(); } catch { }
         }
     }
 }
