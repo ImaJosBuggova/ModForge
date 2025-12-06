@@ -25,6 +25,8 @@ public abstract class Block(ModForge modForge) : Object3D(modForge)
     //BasicEffect _effect;
     //Vector3 _position = Vector3.Zero;
 
+    bool surfaceBlock;
+
     public override void Initialize()
     {
         InitializeCube();

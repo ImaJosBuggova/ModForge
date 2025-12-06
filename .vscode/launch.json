@@ -5,11 +5,22 @@
     "version": "0.2.0",
     "configurations": [
       {
-        "name": "C#: ModForge.Client Debug",
-        "preLaunchTask": "build",
+        "name": "Client",
+        "preLaunchTask": "build client",
         "type": "dotnet",
         "request": "launch",
         "projectPath": "${workspaceFolder}/ModForge.Client/ModForge.Client.csproj"
+      },
+      {
+        "name": "Run Server",
+        "type": "coreclr",
+        "request": "launch",
+        "preLaunchTask": "build server",
+        "program": "${workspaceFolder}/ModForge.Server/bin/Debug/net8.0/ModForge.Server.exe",
+        "args": [],
+        "cwd": "${workspaceFolder}/ModForge.Server",
+        "stopAtEntry": false,
+        "console": "integratedTerminal"
       }
     ],
   }
