@@ -2,12 +2,9 @@ using Microsoft.EntityFrameworkCore;
 
 namespace ModForge.Server.Model;
 
-public class GameContext : DbContext
+public class GameContext(DbContextOptions<GameContext> options) : DbContext(options)
 {
-    public WorldGen WorldGenerator { get; set; }
+    public DbSet<Player> Players { get; set; }
 
-    public GameContext(WorldGen worldGen)
-    {
-        WorldGenerator = worldGen;
-    }
+
 }

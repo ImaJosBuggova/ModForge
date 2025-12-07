@@ -1,97 +1,49 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Net;
+﻿using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Text;
-using System.Threading;
+using Microsoft.EntityFrameworkCore.Internal;
+using ModForge.Server;
+using ModForge.Server.Model;
 
-TcpListener server = new(IPAddress.Any, 7777);
-List<TcpClient> clients = [];
+// TODO: get arguments for port & save directory
 
-server.Start();
-Console.WriteLine("Server started on port 7777");
+// TODO: Load mods (Directory.CreateDirectory("Mods"); ...)
 
-Thread acceptThread = new(AcceptClients);
-acceptThread.Start();
+// create or load save directory
+DirectoryInfo saveDir;
 
-// Server console loop
-while (true)
+var savesDir = Directory.CreateDirectory("Saves");
+var saves = savesDir.GetDirectories();
+
+Console.WriteLine("Select save:");
+Console.WriteLine("0: Create new save");
+
+for (int i = 0; i < saves.Length; i++) Console.WriteLine($"{i + 1}: {saves[i].Name}");
+
+var saveInput = Convert.ToInt32(Console.ReadLine());
+
+if (saveInput == 0)
 {
-    string input = Console.ReadLine();
-    if (input == "/quit") break;
-    Broadcast("[SERVER] " + input);
+    Console.WriteLine("Enter name for new save:");
+    var saveName = Console.ReadLine() ?? "NewSave";
+    
+    Type[] worldGens = [.. Assembly.GetExecutingAssembly().GetTypes().Where(t => t.IsClass && !t.IsAbstract && t.IsSubclassOf(typeof(WorldGen)))];
+    for(int j = 0; j < worldGens.Length; j++)
+    {
+        Console.WriteLine($"{j}: {worldGens[j].Name}");
+    }
+
+    var worldGenInput = Convert.ToInt32(Console.ReadLine());
+
+    saveDir = Directory.CreateDirectory(Path.Combine(savesDir.FullName, saveName));
+    
+    File.WriteAllText(Path.Combine(saveDir.FullName, worldGens[worldGenInput].FullName + ".worldgen"), "");
+}
+else
+{
+    saveDir = saves[saveInput];
 }
 
-server.Stop();
-acceptThread.Join();
-
-foreach (var c in clients) c.Close();
-clients.Clear();
-
-void AcceptClients()
-{
-    while (true)
-    {
-        TcpClient client;
-        try
-        {
-            client = server.AcceptTcpClient();
-        }
-        catch (SocketException)
-        {
-            // listener stopped -> exit accept loop
-            break;
-        }
-
-        clients.Add(client);
-        Console.WriteLine("Client connected");
-        Thread t = new(() => HandleClient(client));
-        t.IsBackground = true;
-        t.Start();
-    }
-}
-
-void HandleClient(TcpClient client)
-{
-    NetworkStream stream = client.GetStream();
-    byte[] buffer = new byte[1024];
-    try
-    {
-        while (true)
-        {
-            int bytes = stream.Read(buffer, 0, buffer.Length);
-            if (bytes == 0)
-                break;
-            string message = Encoding.UTF8.GetString(buffer, 0, bytes);
-            Console.WriteLine("Client: " + message);
-            Broadcast(message);
-        }
-    }
-    catch (Exception ex)
-    {
-        Console.WriteLine($"Client error: {ex.Message}");
-    }
-    finally
-    {
-        Console.WriteLine("Client disconnected");
-        clients.Remove(client);
-        try { client.Close(); } catch { }
-    }
-}
-
-void Broadcast(string msg)
-{
-    byte[] data = Encoding.UTF8.GetBytes(msg);
-
-    foreach (var c in clients)
-    {
-        try
-        {
-            c.GetStream().Write(data, 0, data.Length);
-        }
-        catch
-        {
-            try { c.Close(); } catch { }
-        }
-    }
-}
+// Start server
+new Server(7777, saveDir).Start();
