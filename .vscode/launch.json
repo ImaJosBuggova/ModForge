@@ -12,7 +12,7 @@
         "projectPath": "${workspaceFolder}/ModForge.Client/ModForge.Client.csproj"
       },
       {
-        "name": "Run Server",
+        "name": "Server",
         "type": "coreclr",
         "request": "launch",
         "preLaunchTask": "build server",

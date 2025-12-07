@@ -1,12 +1,10 @@
 using System.Collections.Generic;
-using Microsoft.Xna.Framework;
-using Microsoft.Xna.Framework.Graphics;
-using ModForge.Client.Blocks;
+using System.Numerics;
 
 namespace ModForge.Server;
 
 public class FlatWorldGen : WorldGen
-{
+{ 
     int chunkSize = 16;
 
     public override void CreateSaveData(string saveDir)
@@ -14,37 +12,18 @@ public class FlatWorldGen : WorldGen
         // TODO: Implement save data creation logic here
     }
 
-    public override List<Block> GetChunkData(ModForge modForge, Vector3 chunkPosition)
+    public override Dictionary<Vector3, string> GetChunkSurfaceBlocks(int chunkX, int chunkY, int chunkZ)
     {
-        var effect = new BasicEffect(modForge.GraphicsDevice)
-        {
-            VertexColorEnabled = true,
-            LightingEnabled = false
-        };
+        var blocks = new Dictionary<Vector3, string>();
 
-        var result = new List<Block>();
-
-        for(int x = 0; x < chunkSize; x++)
+        for (int x = 0; x < chunkSize; x++)
         {
-            for(int y = 0; y < chunkSize; y++)
+            for (int z = 0; z < chunkSize; z++)
             {
-                for(int z = 0; z < chunkSize; z++)
-                {
-                    if ((chunkPosition.Y * chunkSize) + y <= 0)
-                    {
-                        var block = new BasicBlock(modForge) { Effect = effect, Position = new Vector3
-                        (
-                            (chunkPosition.X * chunkSize) + x,
-                            (chunkPosition.Y * chunkSize) + y,
-                            (chunkPosition.Z * chunkSize) + z
-                        )};
-                        block.Initialize();
-                        result.Add(block);
-                    }
-                }
+                blocks[new Vector3(chunkX * chunkSize + x, 0, chunkZ * chunkSize + z)] = "ModForge.Client.Blocks.BasicBlock";
             }
         }
 
-        return result;
+        return blocks;
     }
 }
