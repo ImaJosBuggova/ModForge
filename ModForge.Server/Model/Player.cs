@@ -5,13 +5,17 @@ namespace ModForge.Server.Model;
 public class Player
 {
     public int Id { get; set; }
-    public Vector3 Position { get; set; }
+
+    public double PositionX { get; set; }
+    public double PositionY { get; set; }
+    public double PositionZ { get; set; }
+
     public string Username { get; set; } = "";
 
     public Vector3 GetChunkPosition(int chunkSize) => new
     (
-        (float)Math.Floor(Position.X / chunkSize),
-        (float)Math.Floor(Position.Y / chunkSize),
-        (float)Math.Floor(Position.Z / chunkSize)
+        (float)Math.Floor(PositionX / chunkSize),
+        (float)Math.Floor(PositionY / chunkSize),
+        (float)Math.Floor(PositionZ / chunkSize)
     );
 }

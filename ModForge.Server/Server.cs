@@ -1,8 +1,8 @@
 using System.Net;
 using System.Net.Sockets;
-using System.Reflection;
+using System.Numerics;
 using System.Text;
-using Microsoft.EntityFrameworkCore.Infrastructure;
+using System.Text.Json;
 using ModForge.Server.Model;
 
 namespace ModForge.Server;
@@ -19,6 +19,8 @@ public class Server
     readonly TcpListener server;
     readonly List<TcpClient> clients = [];
 
+    readonly WorldGen worldGen;
+
     public Server(int port, DirectoryInfo saveDir)
     {
         Port = port;
@@ -26,6 +28,9 @@ public class Server
 
         DbFactory = new (Path.Combine(saveDir.FullName, "data.db"));
         server = new (IPAddress.Any, port);
+
+        var worldGenTypeStr = Path.GetFileNameWithoutExtension(saveDir.GetFiles("*.worldgen").FirstOrDefault()?.Name);
+        worldGen = (WorldGen)Activator.CreateInstance(Type.GetType(worldGenTypeStr!)!)!;
 
         ClientCommands.Add("register", (svr, username) =>
         {
@@ -38,11 +43,41 @@ public class Server
             {
                 player = ctx.Players.Add(new Player()
                 {
-                    Username = username,
-                    Position = new System.Numerics.Vector3() // TODO: ovdje treba uhvatit iz world gen-a spawnpoint
+                    Username = username
                 }).Entity;
                 ctx.SaveChanges();
             }
+
+            // dohvati blockove oko playera
+            var chunkPos = player.GetChunkPosition(16);
+            var chunkRange = 1;
+            List<Block> blocks = [];
+            //Dictionary<Vector3, string> blocks = [];
+
+            for(int x = -chunkRange; x <= chunkRange; x++)
+            {
+                for(int y = -chunkRange; y <= chunkRange; y++)
+                {
+                    for(int z = -chunkRange; z <= chunkRange; z++)
+                    {
+                        foreach (var block in worldGen.GetChunkSurfaceBlocks(x, y, z)) {
+                            Console.WriteLine($"{block.Key}: {block.Value}"); 
+                            blocks.Add(new ()
+                            {
+                               PosX = block.Key.X,
+                               PosY = block.Key.Y,
+                               PosZ = block.Key.Z,
+                               Type = block.Value
+                            });
+                        };
+                    }
+                }
+            }
+
+            var str = JsonSerializer.Serialize(blocks);
+            Console.WriteLine($"sending {blocks.Count} blocks, bytes: {str.Length / 1024} kb");
+            // TODO: posalji playeru blockove: return
+            return str;
         });
     }
 

@@ -28,6 +28,7 @@ if (saveInput == 0)
     Console.WriteLine("Enter name for new save:");
     var saveName = Console.ReadLine() ?? "NewSave";
     
+    Console.WriteLine("Enter world generation:");
     Type[] worldGens = [.. Assembly.GetExecutingAssembly().GetTypes().Where(t => t.IsClass && !t.IsAbstract && t.IsSubclassOf(typeof(WorldGen)))];
     for(int j = 0; j < worldGens.Length; j++)
     {
