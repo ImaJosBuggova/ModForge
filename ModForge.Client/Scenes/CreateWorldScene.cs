@@ -78,7 +78,7 @@ public class CreateWorldScene(ModForge modForge) : Scene(modForge)
             Texture = texture
         };
 
-        backBtn.OnClick += () => modForge.SetScene(new SingleplayerScene(modForge));
+        //backBtn.OnClick += () => modForge.SetScene(new SingleplayerScene(modForge));
 
         AddObject2D(backBtn);
 
@@ -94,7 +94,7 @@ public class CreateWorldScene(ModForge modForge) : Scene(modForge)
             var saveDir = Directory.CreateDirectory(Path.Combine(Directory.CreateDirectory("Saves").FullName, worldNameTextInput.Text));
             Type worldGenType = worldGenSelectInput.Values.ElementAt(worldGenSelectInput.SelectedIndex).Value as Type;
             File.WriteAllText(Path.Combine(saveDir.FullName, worldGenType.FullName + ".worldgen"), "");
-            modForge.SetScene(new SingleplayerScene(modForge));
+            //modForge.SetScene(new SingleplayerScene(modForge));
         };
 
         AddObject2D(createBtn);

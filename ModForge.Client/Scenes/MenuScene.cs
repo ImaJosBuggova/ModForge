@@ -25,7 +25,7 @@ public class MenuScene(ModForge modForge) : Scene(modForge)
             Texture = texture
         };
 
-        singleplayerButton.OnClick += () => modForge.SetScene(new SingleplayerScene(modForge));
+        //singleplayerButton.OnClick += () => modForge.SetScene(new SingleplayerScene(modForge));
 
         AddObject2D(singleplayerButton);
 
@@ -33,12 +33,16 @@ public class MenuScene(ModForge modForge) : Scene(modForge)
 
         y += 75;
 
-        AddObject2D(new Button(modForge)
+        var mpBtn = new Button(modForge)
         {
             Text = "Multiplayer",
             Bounds = new Rectangle(x, y, width, 50),
             Texture = texture
-        });
+        };
+
+        mpBtn.OnClick += () => modForge.SetScene(new MultiplayerScene(modForge));
+
+        AddObject2D(mpBtn);
 
         y += 75;
 

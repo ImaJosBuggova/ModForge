@@ -92,27 +92,43 @@ namespace ModForge.Client.GUI
             _oldKb = kb;
         }
 
-        private char ConvertKeyToChar(Keys key, KeyboardState kb)
+       private char ConvertKeyToChar(Keys key, KeyboardState kb)
         {
             bool shift = kb.IsKeyDown(Keys.LeftShift) || kb.IsKeyDown(Keys.RightShift);
-
-            // Handle letters A–Z
+        
+            // Letters
             if (key >= Keys.A && key <= Keys.Z)
-            {
-                char c = (char)('a' + (key - Keys.A));
-                if (shift) c = char.ToUpper(c);
-                return c;
-            }
-
-            // Handle number row
+                return shift ? key.ToString()[0] : char.ToLower(key.ToString()[0]);
+        
+            // Numbers (top row)
             if (key >= Keys.D0 && key <= Keys.D9)
             {
                 string normal = "0123456789";
-                string shifted = ")!@#$%^&*(";
-                int index = key - Keys.D0;
-                return shift ? shifted[index] : normal[index];
+                string shifted = ")!@#$%^&*("; // shift variants
+        
+                int n = key - Keys.D0;
+                return shift ? shifted[n] : normal[n];
             }
-
+        
+            // Numpad
+            if (key >= Keys.NumPad0 && key <= Keys.NumPad9)
+                return (char)('0' + (key - Keys.NumPad0));
+        
+            // SPECIAL CHARACTERS (OEM)
+            switch (key)
+            {
+                case Keys.OemPeriod:         return '.';            // .
+                case Keys.OemComma:          return ',';            // ,
+                case Keys.OemMinus:          return shift ? '_' : '-';
+                case Keys.OemPlus:           return shift ? '+' : '=';
+                case Keys.OemSemicolon:      return shift ? ':' : ';';
+                case Keys.OemQuotes:         return shift ? '"' : '\'';
+                case Keys.OemQuestion:       return shift ? '?' : '/';
+                case Keys.OemPipe:           return shift ? '|' : '\\';
+                case Keys.OemOpenBrackets:   return shift ? '{' : '[';
+                case Keys.OemCloseBrackets:  return shift ? '}' : ']';
+            }
+        
             return '\0';
         }
 

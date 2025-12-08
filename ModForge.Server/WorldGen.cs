@@ -12,4 +12,9 @@ public abstract class WorldGen
     {
         throw new NotImplementedException();
     }
+
+    public virtual List<Block> GetBlocks(int playerX, int playerY, int playerZ)
+    {
+        throw new NotImplementedException();
+    }
 }

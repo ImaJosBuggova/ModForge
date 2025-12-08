@@ -16,6 +16,8 @@ public class FlatWorldGen : WorldGen
     {
         var blocks = new Dictionary<Vector3, string>();
 
+        if(chunkY != 0) return blocks;
+
         for (int x = 0; x < chunkSize; x++)
         {
             for (int z = 0; z < chunkSize; z++)

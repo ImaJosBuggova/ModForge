@@ -12,7 +12,7 @@ public class Server
     public readonly int Port;
     public readonly DirectoryInfo SaveDir;
 
-    public readonly Dictionary<string, Func<Server, string, string>> ClientCommands = [];
+    public readonly Dictionary<string, Action<Server, TcpClient, string>> ClientCommands = [];
 
     public DbFactory DbFactory;
 
@@ -32,9 +32,9 @@ public class Server
         var worldGenTypeStr = Path.GetFileNameWithoutExtension(saveDir.GetFiles("*.worldgen").FirstOrDefault()?.Name);
         worldGen = (WorldGen)Activator.CreateInstance(Type.GetType(worldGenTypeStr!)!)!;
 
-        ClientCommands.Add("register", (svr, username) =>
+        ClientCommands.Add("register", (svr, client, username) =>
         {
-            if(string.IsNullOrEmpty(username)) return "fail";
+            if(string.IsNullOrEmpty(username)) return;
 
             using var ctx = svr.DbFactory.CreateDbContext();
             
@@ -61,7 +61,6 @@ public class Server
                     for(int z = -chunkRange; z <= chunkRange; z++)
                     {
                         foreach (var block in worldGen.GetChunkSurfaceBlocks(x, y, z)) {
-                            Console.WriteLine($"{block.Key}: {block.Value}"); 
                             blocks.Add(new ()
                             {
                                PosX = block.Key.X,
@@ -74,10 +73,7 @@ public class Server
                 }
             }
 
-            var str = JsonSerializer.Serialize(blocks);
-            Console.WriteLine($"sending {blocks.Count} blocks, bytes: {str.Length / 1024} kb");
-            // TODO: posalji playeru blockove: return
-            return str;
+            broadcast("SetBlocks", JsonSerializer.Serialize(blocks), client);
         });
     }
 
@@ -93,7 +89,7 @@ public class Server
         {
             string input = Console.ReadLine() ?? "";
             if (input == "/quit") break;
-            broadcast("[SERVER] " + input);
+            broadcast("message", "[SERVER] " + input);
         }
 
         Stop();
@@ -147,8 +143,7 @@ public class Server
                 {
                     if(message.StartsWith(cmd.Key + " "))
                     {
-                        var data = Encoding.UTF8.GetBytes(cmd.Value(this, message[(cmd.Key.Length + 1)..]));
-                        stream.Write(data, 0, data.Length);
+                        cmd.Value(this, client, message[(cmd.Key.Length + 1)..]);
                         handled = true;
                         break;
                     }
@@ -173,20 +168,29 @@ public class Server
         }
     }
     
-    void broadcast(string msg)
+    void broadcast(string cmd, string msg, TcpClient? client = null)
     {
-        byte[] data = Encoding.UTF8.GetBytes(msg);
-    
-        foreach (var c in clients)
+        byte[] data = Encoding.UTF8.GetBytes($"{cmd} {msg}");
+
+        if(client != null)
         {
-            try
+            client.GetStream().Write(data, 0, data.Length);
+        }
+        else
+        {
+            foreach (var c in clients)
             {
-                c.GetStream().Write(data, 0, data.Length);
-            }
-            catch
-            {
-                try { c.Close(); } catch { }
+                try
+                {
+                    c.GetStream().Write(data, 0, data.Length);
+                }
+                catch
+                {
+                    try { c.Close(); } catch { }
+                }
             }
         }
+
+        
     }
 }
