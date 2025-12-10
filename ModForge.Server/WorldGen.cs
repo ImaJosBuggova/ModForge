@@ -8,12 +8,12 @@ public abstract class WorldGen
 {
     public virtual void CreateSaveData(string saveDir) { }
     
-    public virtual Dictionary<Vector3, string> GetChunkSurfaceBlocks(int chunkX, int chunkY, int chunkZ)
+    public virtual List<BlockData> GetChunkSurfaceBlocks(int chunkX, int chunkY, int chunkZ)
     {
         throw new NotImplementedException();
     }
 
-    public virtual List<Block> GetBlocks(int playerX, int playerY, int playerZ)
+    public virtual List<BlockData> GetBlocks(int playerX, int playerY, int playerZ)
     {
         throw new NotImplementedException();
     }

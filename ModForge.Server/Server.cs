@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using System.Net;
 using System.Net.Sockets;
 using System.Numerics;
@@ -12,12 +13,17 @@ public class Server
     public readonly int Port;
     public readonly DirectoryInfo SaveDir;
 
-    public readonly Dictionary<string, Action<Server, TcpClient, string>> ClientCommands = [];
+    public event Action<NetworkPlayer, string> OnClientMessage;
+    //public readonly Dictionary<string, Action<Server, TcpClient, string>> ClientCommands = [];
 
     public DbFactory DbFactory;
 
+    //public readonly Dictionary<TcpClient, Player?> Players = [];
+    public readonly List<NetworkPlayer> Players = [];
+
     readonly TcpListener server;
-    readonly List<TcpClient> clients = [];
+
+    //readonly List<TcpClient> clients = [];
 
     readonly WorldGen worldGen;
 
@@ -27,54 +33,60 @@ public class Server
         SaveDir = saveDir;
 
         DbFactory = new (Path.Combine(saveDir.FullName, "data.db"));
+
         server = new (IPAddress.Any, port);
 
         var worldGenTypeStr = Path.GetFileNameWithoutExtension(saveDir.GetFiles("*.worldgen").FirstOrDefault()?.Name);
         worldGen = (WorldGen)Activator.CreateInstance(Type.GetType(worldGenTypeStr!)!)!;
 
-        ClientCommands.Add("register", (svr, client, username) =>
+        OnClientMessage += (client, msg) =>
         {
-            if(string.IsNullOrEmpty(username)) return;
-
-            using var ctx = svr.DbFactory.CreateDbContext();
-            
-            var player = ctx.Players.FirstOrDefault(x => x.Username == username);
-            if(player == null)
+            if(msg.StartsWith("LOGIN "))
             {
-                player = ctx.Players.Add(new Player()
-                {
-                    Username = username
-                }).Entity;
-                ctx.SaveChanges();
-            }
+                var username = msg.Split(" ")[1];
 
-            // dohvati blockove oko playera
-            var chunkPos = player.GetChunkPosition(16);
-            var chunkRange = 1;
-            List<Block> blocks = [];
-            //Dictionary<Vector3, string> blocks = [];
+                if(string.IsNullOrEmpty(username)) return;
 
-            for(int x = -chunkRange; x <= chunkRange; x++)
-            {
-                for(int y = -chunkRange; y <= chunkRange; y++)
+                using var ctx = DbFactory.CreateDbContext();
+
+                var player = ctx.Players.FirstOrDefault(x => x.Username == username);
+                if(player == null)
                 {
-                    for(int z = -chunkRange; z <= chunkRange; z++)
+                    player = ctx.Players.Add(new Player()
                     {
-                        foreach (var block in worldGen.GetChunkSurfaceBlocks(x, y, z)) {
-                            blocks.Add(new ()
-                            {
-                               PosX = block.Key.X,
-                               PosY = block.Key.Y,
-                               PosZ = block.Key.Z,
-                               Type = block.Value
-                            });
-                        };
+                        Username = username
+                    }).Entity;
+
+                    ctx.SaveChanges();
+                }
+                client.Player = player;
+
+                Send($"SVRMSG {player.Username} joined the game");
+            }
+            else if (msg == "GETBLOCKS")
+            {
+                if(!client.LoggedIn) return;
+
+                // dohvati blockove oko playera
+                var chunkPos = client.Player!.GetChunkPosition(16);
+                var chunkRange = 1;
+                List<BlockData> blocks = [];
+                //Dictionary<Vector3, string> blocks = [];
+
+                for(int x = -chunkRange; x <= chunkRange; x++)
+                {
+                    for(int y = -chunkRange; y <= chunkRange; y++)
+                    {
+                        for(int z = -chunkRange; z <= chunkRange; z++)
+                        {
+                            blocks.AddRange(worldGen.GetChunkSurfaceBlocks(x, y, z));
+                        }
                     }
                 }
-            }
 
-            broadcast("SetBlocks", JsonSerializer.Serialize(blocks), client);
-        });
+                Send("BLOCKDATA " + JsonSerializer.Serialize(blocks), [client]);
+            }
+        };
     }
 
     public void Start()
@@ -89,7 +101,7 @@ public class Server
         {
             string input = Console.ReadLine() ?? "";
             if (input == "/quit") break;
-            broadcast("message", "[SERVER] " + input);
+            Send($"SVRMSG {input}");
         }
 
         Stop();
@@ -99,8 +111,8 @@ public class Server
     {
         server.Stop();
 
-        foreach (var c in clients) c.Close();
-        clients.Clear();
+        foreach (var player in Players) player.Client.Close();
+        Players.Clear();
     }
 
     void acceptClients()
@@ -109,9 +121,11 @@ public class Server
         {
             try
             {
-                var client = server.AcceptTcpClient();
-                clients.Add(client);
-                new Thread(() => handleClient(client)) { IsBackground = true }.Start();
+                var netPlayer = new NetworkPlayer(server.AcceptTcpClient());
+                //var client = server.AcceptTcpClient();
+                Players.Add(netPlayer);
+                //Players.Add(client, null);
+                new Thread(() => handleClient(netPlayer)) { IsBackground = true }.Start();
             }
             catch (SocketException)
             {
@@ -124,36 +138,29 @@ public class Server
         }
     }
 
-    void handleClient(TcpClient client)
+    void handleClient(NetworkPlayer player)
     {
-        NetworkStream stream = client.GetStream();
-        byte[] buffer = new byte[1024];
         try
         {
-            while (true)
+            //var stream = client.Client.GetStream();
+
+            while (player.Connected)
             {
-                int bytes = stream.Read(buffer, 0, buffer.Length);
+                byte[]? prefix = readExact(player.Stream, 4);
+                if (prefix == null) break;
 
-                if (bytes == 0) break;
+                int length = BitConverter.ToInt32(prefix, 0);
 
-                var message = Encoding.UTF8.GetString(buffer, 0, bytes);
-                var handled = false;
+                Console.WriteLine($"data-length: {length} b");
 
-                foreach(var cmd in ClientCommands)
-                {
-                    if(message.StartsWith(cmd.Key + " "))
-                    {
-                        cmd.Value(this, client, message[(cmd.Key.Length + 1)..]);
-                        handled = true;
-                        break;
-                    }
-                }
+                byte[]? payload = readExact(player.Stream, length);
+                if (payload == null) break;
 
-                if(!handled)
-                {
-                    byte[] data = Encoding.UTF8.GetBytes("unknown command");
-                    stream.Write(data, 0, data.Length);
-                }
+                string msg = Encoding.UTF8.GetString(payload);
+
+                Console.WriteLine($"data: {msg}");
+
+                OnClientMessage?.Invoke(player, msg);
             }
         }
         catch (Exception ex)
@@ -163,34 +170,55 @@ public class Server
         finally
         {
             Console.WriteLine("Client disconnected");
-            clients.Remove(client);
-            try { client.Close(); } catch { }
+            Players.Remove(player);
+            try { player.Client.Close(); } catch { }
         }
     }
     
-    void broadcast(string cmd, string msg, TcpClient? client = null)
+    public void Send(string msg, NetworkPlayer[]? players = null)
     {
-        byte[] data = Encoding.UTF8.GetBytes($"{cmd} {msg}");
+        var payload = Encoding.UTF8.GetBytes(msg);
+        var header = BitConverter.GetBytes(payload.Length);
 
-        if(client != null)
+        Console.WriteLine($"Sending data: {payload.Length} b");
+
+        foreach (var stream in players?.Select(x => x.Stream) ?? Players.Select(x => x.Stream))
         {
-            client.GetStream().Write(data, 0, data.Length);
-        }
-        else
-        {
-            foreach (var c in clients)
+            try
             {
-                try
-                {
-                    c.GetStream().Write(data, 0, data.Length);
-                }
-                catch
-                {
-                    try { c.Close(); } catch { }
-                }
+                stream.Write(header, 0, 4);
+                stream.Write(payload, 0, payload.Length);
+            }
+            catch
+            {
+                try { stream.Close(); } catch { }
             }
         }
+    }
 
-        
+    byte[]? readExact(NetworkStream stream, int count)
+    {
+        byte[] buffer = new byte[count];
+        int offset = 0;
+
+        while (offset < count)
+        {
+            int read;
+            try
+            {
+                read = stream.Read(buffer, offset, count - offset);
+            }
+            catch
+            {
+                return null;
+            }
+
+            if (read <= 0)
+                return null;
+
+            offset += read;
+        }
+
+        return buffer;
     }
 }

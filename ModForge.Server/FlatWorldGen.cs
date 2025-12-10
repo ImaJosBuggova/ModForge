@@ -12,20 +12,26 @@ public class FlatWorldGen : WorldGen
         // TODO: Implement save data creation logic here
     }
 
-    public override Dictionary<Vector3, string> GetChunkSurfaceBlocks(int chunkX, int chunkY, int chunkZ)
+    public override List<BlockData> GetChunkSurfaceBlocks(int chunkX, int chunkY, int chunkZ)
     {
-        var blocks = new Dictionary<Vector3, string>();
+        var result = new List<BlockData>();
 
-        if(chunkY != 0) return blocks;
+        if(chunkY != 0) return result;
 
         for (int x = 0; x < chunkSize; x++)
         {
             for (int z = 0; z < chunkSize; z++)
             {
-                blocks[new Vector3(chunkX * chunkSize + x, 0, chunkZ * chunkSize + z)] = "ModForge.Client.Blocks.BasicBlock";
+                result.Add(new ()
+                {
+                    X = chunkX * chunkSize + x,
+                    Y = 0,
+                    Z = chunkZ * chunkSize + z,
+                    T = "ModForge.Client.Blocks.BasicBlock"
+                });
             }
         }
 
-        return blocks;
+        return result;
     }
 }

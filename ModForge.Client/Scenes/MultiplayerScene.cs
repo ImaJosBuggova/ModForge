@@ -26,7 +26,8 @@ public class MultiplayerScene(ModForge modForge) : Scene(modForge)
 
         ipInput = new TextInput(modForge)
         {
-            Bounds = new Rectangle(x, y, width, 50)
+            Bounds = new Rectangle(x, y, width, 50),
+            Text = "127.0.0.1"
         };
         AddObject2D(ipInput);
         
@@ -34,7 +35,8 @@ public class MultiplayerScene(ModForge modForge) : Scene(modForge)
 
         portInput = new TextInput(modForge)
         {
-            Bounds = new Rectangle(x, y, width, 50)
+            Bounds = new Rectangle(x, y, width, 50),
+            Text = "7777"
         };
         AddObject2D(portInput);
 
@@ -42,7 +44,8 @@ public class MultiplayerScene(ModForge modForge) : Scene(modForge)
 
         usernameInput = new TextInput(modForge)
         {
-            Bounds = new Rectangle(x, y, width, 50)
+            Bounds = new Rectangle(x, y, width, 50),
+            Text = "Coco"
         };
         AddObject2D(usernameInput);
 
@@ -58,6 +61,8 @@ public class MultiplayerScene(ModForge modForge) : Scene(modForge)
         connectBtn.OnClick += () =>
         {
             var client = new Client(ipInput.Text, portInput.Text, usernameInput.Text);
+            client.Connect();
+
             modForge.SetScene(new GameScene(modForge, client));
         };
 

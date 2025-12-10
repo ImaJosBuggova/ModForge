@@ -11,46 +11,50 @@ namespace ModForge.Client;
 
 public class Client(string serverIP, IConvertible serverPort, string username)
 {
+    public event Action<string> OnServerMessage; 
+
     public readonly string ServerIP = serverIP;
     public readonly short ServerPort = Convert.ToInt16(serverPort);
     public readonly string Username = username ?? "";
 
-    public readonly Dictionary<string, Action<Client, string>> ServerCommands = [];
+    public bool Connected => client.Connected;
+
+    //public readonly Dictionary<string, Action<Client, string>> ServerCommands = [];
 
     readonly TcpClient client = new ();
     NetworkStream stream;
 
-    public void Start()
+    public void Connect()
     {
         client.Connect(ServerIP, ServerPort);
         stream = client.GetStream();
-        // Start listener thread
-        var thread = new Thread(listnerThread)
-        {
-            IsBackground = true
-        };
-
-        thread.Start();
+        new Thread(listnerThread) { IsBackground = true }.Start();
 
         // Send register message
-        SendMessage("register", Username);
+        Send($"LOGIN {username}");
         //using var writer = new StreamWriter(client.GetStream()) { AutoFlush = true };
         //writer.WriteLine($"register {username}");
     }
 
-    public void SendMessage(string cmd, string msg)
+    public void Disconnect()
     {
+        try { client?.Close(); } catch { }
+    }
+
+    public void Send(string message)
+    {
+        if (!Connected) return;
+
+        byte[] payload = Encoding.UTF8.GetBytes(message);
+
         try
         {
-            var data = Encoding.UTF8.GetBytes($"{cmd} {msg}");
-            stream.Write(data, 0, data.Length);
-
-            //using var writer = new StreamWriter(stream) { AutoFlush = true };
-            //writer.WriteLine($"{cmd} {msg}");
+            stream.Write(BitConverter.GetBytes(payload.Length), 0, 4);
+            stream.Write(payload, 0, payload.Length);
         }
-        catch (Exception ex)
+        catch
         {
-            Console.WriteLine("Writer error: " + ex.Message);
+            Disconnect();
         }
     }
 
@@ -58,26 +62,54 @@ public class Client(string serverIP, IConvertible serverPort, string username)
     {
         try
         {
-            NetworkStream stream = client.GetStream();
-            byte[] buffer = new byte[1024];
-
-            while (client.Connected)
+            while (Connected)
             {
-                int bytes = stream.Read(buffer, 0, buffer.Length);
+                byte[] lengthBytes = readExact(4);
+                if (lengthBytes == null) break;
+                int length = BitConverter.ToInt32(lengthBytes);
 
-                if (bytes == 0) break;
+                Console.WriteLine(length);
 
-                var msg = Encoding.UTF8.GetString(buffer, 0, bytes);
+                // Read payload
+                byte[] data = readExact(length);
+                if (data == null) break;
 
-                foreach(var cmd in ServerCommands.Where(x => msg.StartsWith(x + " ")))
-                {
-                    cmd.Value(this, msg[(cmd.Key.Length + 1)..]);
-                }
+                string msg = Encoding.UTF8.GetString(data);
+
+                Console.WriteLine(msg);
+
+                OnServerMessage?.Invoke(msg);
             }
         }
         catch (Exception ex)
         {
             Console.WriteLine("Listener error: " + ex.Message);
         }
+    }
+
+    byte[] readExact(int count)
+    {
+        byte[] buffer = new byte[count];
+        int offset = 0;
+
+        while (offset < count)
+        {
+            int read;
+            try
+            {
+                read = stream.Read(buffer, offset, count - offset);
+            }
+            catch
+            {
+                return null;
+            }
+
+            if (read <= 0)
+                return null;
+
+            offset += read;
+        }
+
+        return buffer;
     }
 }

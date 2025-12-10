@@ -100,10 +100,19 @@ public class Camera(ModForge modForge) : GameComponent(modForge)
 
     void updateViewMatrix()
     {
+        Matrix rotationMatrix = Matrix.CreateFromYawPitchRoll(Rotation.Y, Rotation.X, 0f);
+
+        Vector3 forward = Vector3.Transform(Vector3.Forward, rotationMatrix);
+
         View = Matrix.CreateLookAt(
-            Position, 
-            Position + Vector3.Transform(Vector3.Forward, Matrix.CreateFromYawPitchRoll(Rotation.Y, Rotation.X, 0f)), 
+            Position,
+            Position + forward,
             Vector3.Up
         );
+        // View = Matrix.CreateLookAt(
+        //     Position, 
+        //     Position + Vector3.Transform(Vector3.Forward, Matrix.CreateFromYawPitchRoll(Rotation.Y, Rotation.X, 0f)), 
+        //     Vector3.Up
+        // );
     }
 }

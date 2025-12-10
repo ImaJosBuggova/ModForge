@@ -1,7 +1,9 @@
-public class Block
+namespace ModForge.Server;
+
+public class BlockData
 {
-    public double PosX { get; set; }
-    public double PosY { get; set; }
-    public double PosZ { get; set; }
-    public string Type { get; set; } = "";
+    public int X { get; set; }
+    public int Y { get; set; }
+    public int Z { get; set; }
+    public string T { get; set; } = "";
 }

@@ -10,16 +10,6 @@ public class Scene(ModForge modForge) : DrawableGameComponent(modForge)
 
     List<Object2D> objects2D = [];
 
-    public override void Initialize()
-    {
-        base.Initialize();
-    }
-
-    protected override void LoadContent()
-    {
-        base.LoadContent();
-    }
-
     public override void Update(GameTime gameTime)
     {
         components.ForEach(x => x.Update(gameTime));
