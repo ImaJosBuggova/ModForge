@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Numerics;
+using ModForge.Server.Model;
 
 namespace ModForge.Server;
 
@@ -12,9 +13,9 @@ public class FlatWorldGen : WorldGen
         // TODO: Implement save data creation logic here
     }
 
-    public override List<BlockData> GetChunkSurfaceBlocks(int chunkX, int chunkY, int chunkZ)
+    public override List<Block> GetChunkBlocks(int chunkX, int chunkY, int chunkZ)
     {
-        var result = new List<BlockData>();
+        var result = new List<Block>();
 
         if(chunkY != 0) return result;
 
@@ -27,7 +28,8 @@ public class FlatWorldGen : WorldGen
                     X = chunkX * chunkSize + x,
                     Y = 0,
                     Z = chunkZ * chunkSize + z,
-                    T = "ModForge.Client.Blocks.BasicBlock"
+                    Type = "ModForge.Client.Blocks.BasicBlock",
+                    Surface = true
                 });
             }
         }

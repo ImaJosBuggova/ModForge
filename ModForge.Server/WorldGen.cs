@@ -1,6 +1,5 @@
-using System;
-using System.Collections.Generic;
-using System.Numerics;
+using Microsoft.EntityFrameworkCore.Query;
+using ModForge.Server.Model;
 
 namespace ModForge.Server;
 
@@ -13,7 +12,7 @@ public abstract class WorldGen
         throw new NotImplementedException();
     }
 
-    public virtual List<BlockData> GetBlocks(int playerX, int playerY, int playerZ)
+    public virtual List<Block> GetChunkBlocks(int x, int y, int z)
     {
         throw new NotImplementedException();
     }

@@ -65,26 +65,114 @@ public class Server
             }
             else if (msg == "GETBLOCKS")
             {
-                if(!client.LoggedIn) return;
+                if(client.Player == null) return;
 
-                // dohvati blockove oko playera
-                var chunkPos = client.Player!.GetChunkPosition(16);
+                using var ctx = DbFactory.CreateDbContext();
+
+                var center = client.Player.GetChunkPosition(16);
                 var chunkRange = 1;
-                List<BlockData> blocks = [];
-                //Dictionary<Vector3, string> blocks = [];
 
-                for(int x = -chunkRange; x <= chunkRange; x++)
+                // build list of needed chunk positions
+                var needed = new HashSet<(int X, int Y, int Z)>();
+
+                for (int x = -chunkRange; x <= chunkRange; x++)
+                for (int y = -chunkRange; y <= chunkRange; y++)
+                for (int z = -chunkRange; z <= chunkRange; z++)
+                needed.Add(((int)center.X + x, (int)center.Y + y, (int)center.Z + z));
+
+                // load existing chunks in ONE query (range-filtered)
+                var existing = ctx.Chunks
+                    .Where(c =>
+                        c.X >= center.X - chunkRange && c.X <= center.X + chunkRange &&
+                        c.Y >= center.Y - chunkRange && c.Y <= center.Y + chunkRange &&
+                        c.Z >= center.Z - chunkRange && c.Z <= center.Z + chunkRange)
+                    .Select(c => new { c.X, c.Y, c.Z })
+                    .AsEnumerable()                 // switch to LINQ-to-Objects
+                    .Select(c => (c.X, c.Y, c.Z))
+                    .ToHashSet();
+
+                // generate missing chunks
+                foreach (var (cx, cy, cz) in needed)
                 {
-                    for(int y = -chunkRange; y <= chunkRange; y++)
+                    if (!existing.Contains((cx, cy, cz)))
                     {
-                        for(int z = -chunkRange; z <= chunkRange; z++)
+                        var chunk = new Chunk
                         {
-                            blocks.AddRange(worldGen.GetChunkSurfaceBlocks(x, y, z));
-                        }
+                            X = cx,
+                            Y = cy,
+                            Z = cz,
+                            Blocks = worldGen.GetChunkBlocks(cx, cy, cz)
+                        };
+
+                        ctx.Chunks.Add(chunk);
                     }
                 }
 
-                Send("BLOCKDATA " + JsonSerializer.Serialize(blocks), [client]);
+                ctx.SaveChanges();
+
+                // gen chunks if non existant
+                // for (int x = -chunkRange; x <= chunkRange; x++)
+                // for (int y = -chunkRange; y <= chunkRange; y++)
+                // for (int z = -chunkRange; z <= chunkRange; z++)
+                // {
+                //     int cx = (int)center.X + x;
+                //     int cy = (int)center.Y + y;
+                //     int cz = (int)center.Z + z;
+
+                //     if (!ctx.Chunks.Any(c => c.X == cx && c.Y == cy && c.Z == cz))
+                //     {
+                //         var chunk = new Chunk
+                //         {
+                //             X = cx,
+                //             Y = cy,
+                //             Z = cz,
+                //             Blocks = worldGen.GetChunkBlocks(cx, cy, cz)
+                //         };
+
+                //         ctx.Chunks.Add(chunk);
+                //     }
+                // }
+
+                // ctx.SaveChanges();
+                // for(int x = -chunkRange; x <= chunkRange; x++)
+                // {
+                //     for(int y = -chunkRange; y <= chunkRange; y++)
+                //     {
+                //         for(int z = -chunkRange; z <= chunkRange; z++)
+                //         {
+                //             if(!ctx.Chunks.Any(c => c.X == x && c.Y == y && c.Z == z))
+                //             {
+                //                 var chunk = new Chunk()
+                //                 {
+                //                     X = x,
+                //                     Y = y,
+                //                     Z = z,
+                //                     Blocks = worldGen.GetChunkBlocks(x, y, z)
+                //                 };
+
+                //                 //chunk.SetSurfaceBlocks();
+
+                //                 ctx.Chunks.Add(chunk);
+                //                 ctx.SaveChanges();
+                //             }
+                                
+                //         }
+                //     }
+                // }
+
+                // return surface blocks
+                Send("BLOCKDATA " + JsonSerializer.Serialize(ctx.Blocks
+                    .Where(b =>
+                        b.Chunk!.X >= center.X - chunkRange && b.Chunk.X <= center.X + chunkRange &&
+                        b.Chunk.Y >= center.Y - chunkRange && b.Chunk.Y <= center.Y + chunkRange &&
+                        b.Chunk.Z >= center.Z - chunkRange && b.Chunk.Z <= center.Z + chunkRange)
+                    .Select(b => new BlockData
+                    {
+                        X = b.X,
+                        Y = b.Y,
+                        Z = b.Z,
+                        T = b.Type
+                    })), [client]);
             }
         };
     }
@@ -142,25 +230,15 @@ public class Server
     {
         try
         {
-            //var stream = client.Client.GetStream();
-
             while (player.Connected)
             {
                 byte[]? prefix = readExact(player.Stream, 4);
                 if (prefix == null) break;
 
-                int length = BitConverter.ToInt32(prefix, 0);
-
-                Console.WriteLine($"data-length: {length} b");
-
-                byte[]? payload = readExact(player.Stream, length);
+                byte[]? payload = readExact(player.Stream, BitConverter.ToInt32(prefix, 0));
                 if (payload == null) break;
 
-                string msg = Encoding.UTF8.GetString(payload);
-
-                Console.WriteLine($"data: {msg}");
-
-                OnClientMessage?.Invoke(player, msg);
+                OnClientMessage?.Invoke(player, Encoding.UTF8.GetString(payload));
             }
         }
         catch (Exception ex)
@@ -178,15 +256,12 @@ public class Server
     public void Send(string msg, NetworkPlayer[]? players = null)
     {
         var payload = Encoding.UTF8.GetBytes(msg);
-        var header = BitConverter.GetBytes(payload.Length);
-
-        Console.WriteLine($"Sending data: {payload.Length} b");
 
         foreach (var stream in players?.Select(x => x.Stream) ?? Players.Select(x => x.Stream))
         {
             try
             {
-                stream.Write(header, 0, 4);
+                stream.Write(BitConverter.GetBytes(payload.Length), 0, 4);
                 stream.Write(payload, 0, payload.Length);
             }
             catch

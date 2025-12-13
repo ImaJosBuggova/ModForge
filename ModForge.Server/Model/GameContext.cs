@@ -6,5 +6,7 @@ public class GameContext(DbContextOptions<GameContext> options) : DbContext(opti
 {
     public DbSet<Player> Players { get; set; }
 
+    public DbSet<Chunk> Chunks { get; set; }
 
+    public DbSet<Block> Blocks { get; set; }
 }
