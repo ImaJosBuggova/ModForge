@@ -110,69 +110,19 @@ public class Server
 
                 ctx.SaveChanges();
 
-                // gen chunks if non existant
-                // for (int x = -chunkRange; x <= chunkRange; x++)
-                // for (int y = -chunkRange; y <= chunkRange; y++)
-                // for (int z = -chunkRange; z <= chunkRange; z++)
-                // {
-                //     int cx = (int)center.X + x;
-                //     int cy = (int)center.Y + y;
-                //     int cz = (int)center.Z + z;
-
-                //     if (!ctx.Chunks.Any(c => c.X == cx && c.Y == cy && c.Z == cz))
-                //     {
-                //         var chunk = new Chunk
-                //         {
-                //             X = cx,
-                //             Y = cy,
-                //             Z = cz,
-                //             Blocks = worldGen.GetChunkBlocks(cx, cy, cz)
-                //         };
-
-                //         ctx.Chunks.Add(chunk);
-                //     }
-                // }
-
-                // ctx.SaveChanges();
-                // for(int x = -chunkRange; x <= chunkRange; x++)
-                // {
-                //     for(int y = -chunkRange; y <= chunkRange; y++)
-                //     {
-                //         for(int z = -chunkRange; z <= chunkRange; z++)
-                //         {
-                //             if(!ctx.Chunks.Any(c => c.X == x && c.Y == y && c.Z == z))
-                //             {
-                //                 var chunk = new Chunk()
-                //                 {
-                //                     X = x,
-                //                     Y = y,
-                //                     Z = z,
-                //                     Blocks = worldGen.GetChunkBlocks(x, y, z)
-                //                 };
-
-                //                 //chunk.SetSurfaceBlocks();
-
-                //                 ctx.Chunks.Add(chunk);
-                //                 ctx.SaveChanges();
-                //             }
-                                
-                //         }
-                //     }
-                // }
-
                 // return surface blocks
-                Send("BLOCKDATA " + JsonSerializer.Serialize(ctx.Blocks
-                    .Where(b =>
-                        b.Chunk!.X >= center.X - chunkRange && b.Chunk.X <= center.X + chunkRange &&
-                        b.Chunk.Y >= center.Y - chunkRange && b.Chunk.Y <= center.Y + chunkRange &&
-                        b.Chunk.Z >= center.Z - chunkRange && b.Chunk.Z <= center.Z + chunkRange)
-                    .Select(b => new BlockData
-                    {
-                        X = b.X,
-                        Y = b.Y,
-                        Z = b.Z,
-                        T = b.Type
-                    })), [client]);
+                // Send("BLOCKDATA " + JsonSerializer.Serialize(ctx.Blocks
+                //     .Where(b =>
+                //         b.Chunk!.X >= center.X - chunkRange && b.Chunk.X <= center.X + chunkRange &&
+                //         b.Chunk.Y >= center.Y - chunkRange && b.Chunk.Y <= center.Y + chunkRange &&
+                //         b.Chunk.Z >= center.Z - chunkRange && b.Chunk.Z <= center.Z + chunkRange)
+                //     .Select(b => new BlockData
+                //     {
+                //         X = b.X,
+                //         Y = b.Y,
+                //         Z = b.Z,
+                //         T = b.Type
+                //     })), [client]);
             }
         };
     }
@@ -210,9 +160,7 @@ public class Server
             try
             {
                 var netPlayer = new NetworkPlayer(server.AcceptTcpClient());
-                //var client = server.AcceptTcpClient();
                 Players.Add(netPlayer);
-                //Players.Add(client, null);
                 new Thread(() => handleClient(netPlayer)) { IsBackground = true }.Start();
             }
             catch (SocketException)

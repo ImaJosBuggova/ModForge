@@ -2,6 +2,7 @@
 using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
+using System.Xml.Schema;
 using Microsoft.EntityFrameworkCore.Internal;
 using ModForge.Server;
 using ModForge.Server.Model;
@@ -17,13 +18,13 @@ var savesDir = Directory.CreateDirectory("Saves");
 var saves = savesDir.GetDirectories();
 
 Console.WriteLine("Select save:");
-Console.WriteLine("0: Create new save");
+Console.WriteLine("[N] Create new save");
 
-for (int i = 0; i < saves.Length; i++) Console.WriteLine($"{i + 1}: {saves[i].Name}");
+for (int i = 0; i < saves.Length; i++) Console.WriteLine($"[{i}] {saves[i].Name}");
 
-var saveInput = Convert.ToInt32(Console.ReadLine());
+var line = Console.ReadLine() ?? throw new Exception("Value must be selected");
 
-if (saveInput == 0)
+if(line.Equals("N", StringComparison.OrdinalIgnoreCase))
 {
     Console.WriteLine("Enter name for new save:");
     var saveName = Console.ReadLine() ?? "NewSave";
@@ -38,11 +39,11 @@ if (saveInput == 0)
     var worldGenInput = Convert.ToInt32(Console.ReadLine());
 
     saveDir = Directory.CreateDirectory(Path.Combine(savesDir.FullName, saveName));
-    
     File.WriteAllText(Path.Combine(saveDir.FullName, worldGens[worldGenInput].FullName + ".worldgen"), "");
 }
 else
 {
+    var saveInput = Convert.ToInt32(line);
     saveDir = saves[saveInput];
 }
 

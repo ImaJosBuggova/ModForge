@@ -26,8 +26,8 @@ public class MenuScene(ModForge modForge) : Scene(modForge)
         };
 
         //singleplayerButton.OnClick += () => modForge.SetScene(new SingleplayerScene(modForge));
-
-        AddObject2D(singleplayerButton);
+        modForge.Components.Add(singleplayerButton);
+        //AddObject2D(singleplayerButton);
 
 
 

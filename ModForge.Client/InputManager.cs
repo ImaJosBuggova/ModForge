@@ -2,7 +2,7 @@ using Microsoft.Xna.Framework;
 
 namespace ModForge.Client;
 
-public class InputManager(Game game) : GameComponent(game)
+public class InputManager(ModForge modForge) : GameComponent(modForge)
 {
     public override void Update(GameTime gameTime)
     {
