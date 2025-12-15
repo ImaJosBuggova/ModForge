@@ -4,11 +4,11 @@ public class Block
 {
     public int Id { get; set; }
 
-    public int X { get; set; }
+    public byte X { get; set; }
 
-    public int Y { get; set; }
+    public byte Y { get; set; }
 
-    public int Z { get; set; }
+    public byte Z { get; set; }
 
     public string Type { get; set; } = "";
 

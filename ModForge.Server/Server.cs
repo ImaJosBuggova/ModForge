@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using ModForge.Server.Model;
 using ModForge.Core;
+using ModForge.Core.Network;
 
 namespace ModForge.Server;
 
@@ -42,30 +43,100 @@ public class Server
 
         OnClientMessage += (client, msg) =>
         {
-        //     if(msg.StartsWith("LOGIN "))
-        //     {
-        //         var username = msg.Split(" ")[1];
+            if(msg.Key == 0)
+            {
+                var username = Encoding.UTF8.GetString(msg.Value);
+                using var ctx = DbFactory.CreateDbContext();
+                var player = ctx.Players.FirstOrDefault(x => x.Username == username);
+                
+                if(player == null)
+                {
+                    player = ctx.Players.Add(new Player() { Username = username }).Entity;
+                    ctx.SaveChanges();
+                }
 
-        //         if(string.IsNullOrEmpty(username)) return;
+                client.Player = player;
 
-        //         using var ctx = DbFactory.CreateDbContext();
+                foreach(var np in Players.Where(x => x.Connected))
+                    np.Stream.SendPacket(new KeyValuePair<byte, byte[]> (0, Encoding.UTF8.GetBytes($"{player.Username} joined the game")));
+            }
+            else if (msg.Key == 1)
+            {
+                if(client.Player == null) return;
+                using var ctx = DbFactory.CreateDbContext();
 
-        //         var player = ctx.Players.FirstOrDefault(x => x.Username == username);
-        //         if(player == null)
-        //         {
-        //             player = ctx.Players.Add(new Player()
-        //             {
-        //                 Username = username
-        //             }).Entity;
+                var center = client.Player.GetChunkPosition(16);
+                var chunkRange = 1;
 
-        //             ctx.SaveChanges();
-        //         }
-        //         client.Player = player;
+                // build list of needed chunk positions
+                var needed = new HashSet<(int X, int Y, int Z)>();
 
-        //         Send($"SVRMSG {player.Username} joined the game");
-        //     }
-        //     else if (msg == "GETBLOCKS")
-        //     {
+                for (int x = -chunkRange; x <= chunkRange; x++)
+                for (int y = -chunkRange; y <= chunkRange; y++)
+                for (int z = -chunkRange; z <= chunkRange; z++)
+                needed.Add(((int)center.X + x, (int)center.Y + y, (int)center.Z + z));
+
+                // load existing chunks in ONE query (range-filtered)
+                var existing = ctx.Chunks
+                    .Where(c =>
+                        c.X >= center.X - chunkRange && c.X <= center.X + chunkRange &&
+                        c.Y >= center.Y - chunkRange && c.Y <= center.Y + chunkRange &&
+                        c.Z >= center.Z - chunkRange && c.Z <= center.Z + chunkRange)
+                    .Select(c => new { c.X, c.Y, c.Z })
+                    .AsEnumerable()                 // switch to LINQ-to-Objects
+                    .Select(c => (c.X, c.Y, c.Z))
+                    .ToHashSet();
+
+                // generate missing chunks
+                foreach (var (cx, cy, cz) in needed)
+                {
+                    if (existing.Contains((cx, cy, cz))) continue;
+                    
+                    ctx.Chunks.Add(new ()
+                    {
+                        X = cx,
+                        Y = cy,
+                        Z = cz,
+                        Blocks = worldGen.GetChunkBlocks(cx, cy, cz)
+                    });
+                }
+
+                ctx.SaveChanges();
+
+                var chunks = ctx.Chunks.Where(c =>
+                    c.X >= center.X - chunkRange && c.X <= center.X + chunkRange &&
+                    c.Y >= center.Y - chunkRange && c.Y <= center.Y + chunkRange &&
+                    c.Z >= center.Z - chunkRange && c.Z <= center.Z + chunkRange)
+                .Select(c => new
+                {
+                    c.X,
+                    c.Y,
+                    c.Z,
+                    Blocks = c.Blocks.Select(b => new BlockData
+                    {
+                        X = b.X,
+                        Y = b.Y,
+                        Z = b.Z,
+                        T = b.Type
+                    }).ToList()
+                })
+                .ToList();
+
+                client.Stream.SendPacket(new (1, ));
+                // return surface blocks
+                // Send("BLOCKDATA " + JsonSerializer.Serialize(ctx.Blocks
+                //     .Where(b =>
+                //         b.Chunk!.X >= center.X - chunkRange && b.Chunk.X <= center.X + chunkRange &&
+                //         b.Chunk.Y >= center.Y - chunkRange && b.Chunk.Y <= center.Y + chunkRange &&
+                //         b.Chunk.Z >= center.Z - chunkRange && b.Chunk.Z <= center.Z + chunkRange)
+                //     .Select(b => new BlockData
+                //     {
+                //         X = b.X,
+                //         Y = b.Y,
+                //         Z = b.Z,
+                //         T = b.Type
+                //     })), [client]);
+            }
         //         if(client.Player == null) return;
 
         //         using var ctx = DbFactory.CreateDbContext();
