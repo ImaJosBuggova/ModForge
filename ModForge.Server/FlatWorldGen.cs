@@ -25,9 +25,9 @@ public class FlatWorldGen : WorldGen
             {
                 result.Add(new ()
                 {
-                    X = chunkX * chunkSize + x,
+                    X = (byte)x,
                     Y = 0,
-                    Z = chunkZ * chunkSize + z,
+                    Z = (byte)z,
                     Type = "ModForge.Client.Blocks.BasicBlock",
                     Surface = true
                 });

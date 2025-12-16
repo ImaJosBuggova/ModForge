@@ -91,6 +91,17 @@ public abstract class NetworkData : INetworkData
             WriteObject(bw, obj);
         }
 
+        // Arrays
+        else if (type.IsArray)
+        {
+            var elemType = type.GetElementType()!;
+            var arr = (Array?)value ?? Array.CreateInstance(elemType, 0);
+
+            bw.Write(arr.Length);
+            foreach (var elem in arr)
+                WriteValue(bw, elemType, elem);
+        }
+
         else
         {
             throw new NotSupportedException($"Type {type} is not supported in NetworkData");
@@ -125,6 +136,19 @@ public abstract class NetworkData : INetworkData
             var obj = (NetworkData)Activator.CreateInstance(type)!;
             ReadObject(br, obj);
             return obj;
+        }
+
+        // Arrays
+        if (type.IsArray)
+        {
+            var elemType = type.GetElementType()!;
+            int count = br.ReadInt32();
+
+            var arr = Array.CreateInstance(elemType, count);
+            for (int i = 0; i < count; i++)
+                arr.SetValue(ReadValue(br, elemType), i);
+
+            return arr;
         }
 
         throw new NotSupportedException($"Type {type} is not supported in NetworkData");

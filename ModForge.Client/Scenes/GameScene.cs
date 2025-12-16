@@ -1,11 +1,14 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.IO;
 using System.Text.Json;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
 using ModForge.Client.Blocks;
+using ModForge.Core;
+using ModForge.Core.Network;
 
 namespace ModForge.Client.Scenes;
 
@@ -27,38 +30,66 @@ public class GameScene(ModForge modForge, Client client) : Scene(modForge)
 
         client.OnServerMessage += msg =>
         {
-            if(msg.StartsWith("BLOCKDATA "))
+            if(msg.Key == 0) Console.WriteLine($"[Server] {System.Text.Encoding.UTF8.GetString(msg.Value)}");
+            else if(msg.Key == 1)
             {
-                int tally = 0;
+                ChunkData chunkData = new();
+                chunkData.Deserialize(msg.Value);
 
-                Console.WriteLine("Block loading started");
+                Console.WriteLine("Received chunk with " + chunkData.Blocks.Length + " blocks");
 
-                var typeCache = new Dictionary<string, Type>();
-
-                foreach(var svrBlock in JsonSerializer.Deserialize<BlockData[]>(msg["BLOCKDATA ".Length..]))
+                foreach(var svrBlock in chunkData.Blocks)
                 {
-                    Type t;
-                    if(typeCache.TryGetValue(svrBlock.T, out Type value)) t = value;
-                    else
-                    {
-                        t = Type.GetType(svrBlock.T);
-                        typeCache.Add(svrBlock.T, t);
-                    }
-
-                    var block = (Block)Activator.CreateInstance(t, modForge);
-                    block.Position = new Vector3(svrBlock.X, svrBlock.Y, svrBlock.Z);
+                    var block = (Block)Activator.CreateInstance(Type.GetType(chunkData.TypeSet[svrBlock.T]), modForge);
+                    block.Position = new Vector3(chunkData.X * 16 + svrBlock.X, chunkData.Y * 16 + svrBlock.Y, chunkData.Z * 16 + svrBlock.Z);
                     block.Initialize();
 
                     blockLoadQueue.Enqueue(block);
-
-                    tally++;
                 }
-
-                Console.WriteLine("Added " + tally + " blocks");
             }
+            // if(msg.StartsWith("BLOCKDATA "))
+            // {
+            //     int tally = 0;
+
+            //     Console.WriteLine("Block loading started");
+
+            //     var typeCache = new Dictionary<string, Type>();
+
+            //     foreach(var svrBlock in JsonSerializer.Deserialize<BlockData[]>(msg["BLOCKDATA ".Length..]))
+            //     {
+            //         Type t;
+            //         if(typeCache.TryGetValue(svrBlock.T, out Type value)) t = value;
+            //         else
+            //         {
+            //             t = Type.GetType(svrBlock.T);
+            //             typeCache.Add(svrBlock.T, t);
+            //         }
+
+            //         var block = (Block)Activator.CreateInstance(t, modForge);
+            //         block.Position = new Vector3(svrBlock.X, svrBlock.Y, svrBlock.Z);
+            //         block.Initialize();
+
+            //         blockLoadQueue.Enqueue(block);
+
+            //         tally++;
+            //     }
+
+            //     Console.WriteLine("Added " + tally + " blocks");
+            // }
         };
 
-        client.Send("GETBLOCKS");
+        //client.Send("GETBLOCKS");
+
+        var chunkRange = 1;
+        for(int x = -chunkRange; x <= chunkRange; x++)
+        for(int y = -chunkRange; y <= chunkRange; y++)
+        for(int z = -chunkRange; z <= chunkRange; z++)
+            client.Stream.SendPacket(new (1, new ChunkRequestData
+            {
+                X = (byte)(x + 128),
+                Y = (byte)(y + 128),
+                Z = (byte)(z + 128)
+            }.Serialize()));
     }
 
     protected override void LoadContent()

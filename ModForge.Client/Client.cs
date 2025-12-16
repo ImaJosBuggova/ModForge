@@ -6,12 +6,13 @@ using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text;
 using System.Threading;
+using ModForge.Core;
 
 namespace ModForge.Client;
 
 public class Client(string serverIP, IConvertible serverPort, string username)
 {
-    public event Action<string> OnServerMessage; 
+    public event Action<KeyValuePair<byte, byte[]>> OnServerMessage; 
 
     public readonly string ServerIP = serverIP;
     public readonly short ServerPort = Convert.ToInt16(serverPort);
@@ -22,16 +23,17 @@ public class Client(string serverIP, IConvertible serverPort, string username)
     //public readonly Dictionary<string, Action<Client, string>> ServerCommands = [];
 
     readonly TcpClient client = new ();
-    NetworkStream stream;
+    public NetworkStream Stream { get; private set; }
 
     public void Connect()
     {
         client.Connect(ServerIP, ServerPort);
-        stream = client.GetStream();
+        Stream = client.GetStream();
         new Thread(listnerThread) { IsBackground = true }.Start();
 
         // Send register message
-        Send($"LOGIN {username}");
+        Stream.SendPacket(new(0, Encoding.UTF8.GetBytes(username)));
+        //Send($"LOGIN {username}");
         //using var writer = new StreamWriter(client.GetStream()) { AutoFlush = true };
         //writer.WriteLine($"register {username}");
     }
@@ -41,22 +43,22 @@ public class Client(string serverIP, IConvertible serverPort, string username)
         try { client?.Close(); } catch { }
     }
 
-    public void Send(string message)
-    {
-        if (!Connected) return;
+    // public void Send(string message)
+    // {
+    //     if (!Connected) return;
 
-        byte[] payload = Encoding.UTF8.GetBytes(message);
+    //     byte[] payload = Encoding.UTF8.GetBytes(message);
 
-        try
-        {
-            stream.Write(BitConverter.GetBytes(payload.Length), 0, 4);
-            stream.Write(payload, 0, payload.Length);
-        }
-        catch
-        {
-            Disconnect();
-        }
-    }
+    //     try
+    //     {
+    //         stream.Write(BitConverter.GetBytes(payload.Length), 0, 4);
+    //         stream.Write(payload, 0, payload.Length);
+    //     }
+    //     catch
+    //     {
+    //         Disconnect();
+    //     }
+    // }
 
     void listnerThread()
     {
@@ -64,52 +66,26 @@ public class Client(string serverIP, IConvertible serverPort, string username)
         {
             while (Connected)
             {
-                byte[] lengthBytes = readExact(4);
-                if (lengthBytes == null) break;
-                int length = BitConverter.ToInt32(lengthBytes);
+                // byte[] lengthBytes = readExact(4);
+                // if (lengthBytes == null) break;
+                // int length = BitConverter.ToInt32(lengthBytes);
 
-                Console.WriteLine(length);
+                // Console.WriteLine(length);
 
-                // Read payload
-                byte[] data = readExact(length);
-                if (data == null) break;
+                // // Read payload
+                // byte[] data = readExact(length);
+                // if (data == null) break;
 
-                string msg = Encoding.UTF8.GetString(data);
+                // string msg = Encoding.UTF8.GetString(data);
 
-                Console.WriteLine(msg);
+                // Console.WriteLine(msg);
 
-                OnServerMessage?.Invoke(msg);
+                // OnServerMessage?.Invoke(msg);
             }
         }
         catch (Exception ex)
         {
             Console.WriteLine("Listener error: " + ex.Message);
         }
-    }
-
-    byte[] readExact(int count)
-    {
-        byte[] buffer = new byte[count];
-        int offset = 0;
-
-        while (offset < count)
-        {
-            int read;
-            try
-            {
-                read = stream.Read(buffer, offset, count - offset);
-            }
-            catch
-            {
-                return null;
-            }
-
-            if (read <= 0)
-                return null;
-
-            offset += read;
-        }
-
-        return buffer;
     }
 }
