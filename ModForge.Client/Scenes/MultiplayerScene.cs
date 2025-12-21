@@ -1,8 +1,3 @@
-using System;
-using System.IO;
-using System.Net;
-using System.Net.Sockets;
-using System.Threading;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using ModForge.Client.GUI;
@@ -24,36 +19,31 @@ public class MultiplayerScene(ModForge modForge) : Scene(modForge)
         var texture = new Texture2D(modForge.GraphicsDevice, 1, 1);
         texture.SetData([Color.White]);
 
-        ipInput = new TextInput(modForge)
+        ipInput = new TextInput(this)
         {
-            Bounds = new Rectangle(x, y, width, 50),
+            Bounds = new Rectangle(x, y += 70, width, 50),
             Text = "127.0.0.1"
         };
-        AddObject2D(ipInput);
-        
-        y += 70;
+        Add(ipInput);
+        //AddObject2D(ipInput);
 
-        portInput = new TextInput(modForge)
+        portInput = new TextInput(this)
         {
-            Bounds = new Rectangle(x, y, width, 50),
+            Bounds = new Rectangle(x, y += 70, width, 50),
             Text = "7777"
         };
-        AddObject2D(portInput);
+        //AddObject2D(portInput);
 
-        y += 70;
-
-        usernameInput = new TextInput(modForge)
+        usernameInput = new TextInput(this)
         {
-            Bounds = new Rectangle(x, y, width, 50),
+            Bounds = new Rectangle(x, y += 70, width, 50),
             Text = "Coco"
         };
-        AddObject2D(usernameInput);
+        //AddObject2D(usernameInput);
 
-        y += 70;
-
-        var connectBtn = new Button(modForge)
+        var connectBtn = new Button(this)
         {
-            Bounds = new Rectangle(x, y, width, 50),
+            Bounds = new Rectangle(x, y += 70, width, 50),
             Texture = texture,
             Text = "Connect"
         };
@@ -63,10 +53,12 @@ public class MultiplayerScene(ModForge modForge) : Scene(modForge)
             var client = new Client(ipInput.Text, portInput.Text, usernameInput.Text);
             client.Connect();
 
-            modForge.SetScene(new GameScene(modForge, client));
+            modForge.Clear();
+            modForge.Add(new GameScene(modForge, client));
+            //modForge.Scene = ;
         };
 
-        AddObject2D(connectBtn);
+        //AddObject2D(connectBtn);
 
         base.Initialize();
     }

@@ -1,17 +1,14 @@
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
-using ModForge.Client.BaseTypes;
 using ModForge.Client.Rendering;
+using ModForge.Client.Scenes;
 
 namespace ModForge.Client.Blocks;
 
-public abstract class Block(ModForge modForge) : Object3D(modForge)
+public abstract class Block(GameScene scene) : Object3D(scene)
 {
     static BlockModelRenderer renderer;
     protected static BasicEffect Effect;
-
-    //public ModelRenderer Renderer;
-    //public BasicEffect Effect;
 
     protected override void LoadContent()
     {
@@ -23,11 +20,11 @@ public abstract class Block(ModForge modForge) : Object3D(modForge)
         };
     }
 
-    public virtual void DrawModel(Matrix view, Matrix projection)
+    public override void Draw(GameTime gameTime)
     {
         Effect.World = World;
-        Effect.View = view;
-        Effect.Projection = projection;
+        Effect.View = scene.Camera.View;
+        Effect.Projection = scene.Camera.Projection;
 
         renderer.Draw(Effect);
     }

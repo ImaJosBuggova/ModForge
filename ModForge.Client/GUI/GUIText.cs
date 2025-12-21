@@ -2,11 +2,11 @@ using System;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
-using ModForge.Client.BaseTypes;
+using ModForge.Client.Scenes;
 
 namespace ModForge.Client.GUI;
 
-public class GUIText(ModForge modForge) : Object2D(modForge)
+public class GUIText(Scene scene) : Object2D(scene)
 {
     public string Text;
     public SpriteFont Font;

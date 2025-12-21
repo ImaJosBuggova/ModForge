@@ -2,15 +2,15 @@ using System;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
-using ModForge.Client.BaseTypes;
+using ModForge.Client.Scenes;
 
 namespace ModForge.Client.GUI;
 
-public class Button(Game game) : Object2D(game)
+public class Button(Scene scene) : Object2D(scene)
 {
     public string Text;
     public SpriteFont Font;
-    public Texture2D Texture = new (game.GraphicsDevice, 1, 1);
+    public Texture2D Texture = new (scene.Game.GraphicsDevice, 1, 1);
 
     public Color NormalColor = Color.White;
     public Color HoverColor = Color.LightGray;

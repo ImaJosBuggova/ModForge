@@ -1,62 +1,45 @@
-﻿using Microsoft.Xna.Framework;
-using Microsoft.Xna.Framework.Graphics;
-using ModForge.Client.Scenes;
+﻿using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using Microsoft.Xna.Framework;
 
 namespace ModForge.Client;
 
-public class ModForge : Game
+public class ModForge : Game, ICollection<GameObject>
 {
-    GraphicsDeviceManager _graphics;
-    SpriteBatch _spriteBatch;
-    Scene _currentScreen;
+    public int Count => Components.Count;
+
+    public bool IsReadOnly => false;
 
     public ModForge()
     {
-        _graphics = new GraphicsDeviceManager(this);
+        _ = new GraphicsDeviceManager(this);
         Content.RootDirectory = "Content";
-        IsMouseVisible = true;
-
-        _currentScreen = new MenuScene(this);
-        Components.Add(_currentScreen);
     }
 
-    public void SetScene(Scene scene)
+    public void Add(GameObject item) => Components.Add(item);
+
+    public void Clear()
     {
-        Components.Remove(_currentScreen);
-        _currentScreen = scene;
-        Components.Add(_currentScreen);
+        foreach (var disposable in Components.OfType<IDisposable>())
+            disposable.Dispose();
+        
+        Components.Clear();
     }
 
-    protected override void Initialize()
+    public bool Contains(GameObject item) => Components.Contains(item);
+
+    public void CopyTo(GameObject[] array, int arrayIndex) => Components.CopyTo(array, arrayIndex);
+
+    public bool Remove(GameObject item)
     {
-        // TODO: Add your initialization logic here
-
-        base.Initialize();
+        Components.Remove(item);
+        item.Dispose();
+        return true;
     }
 
-    protected override void LoadContent()
-    {
-        _spriteBatch = new SpriteBatch(GraphicsDevice);
+    public IEnumerator<GameObject> GetEnumerator() => (IEnumerator<GameObject>)Components.GetEnumerator();
 
-        // TODO: use this.Content to load your game content here
-    }
-
-    protected override void Update(GameTime gameTime)
-    {
-        // if (GamePad.GetState(PlayerIndex.One).Buttons.Back == ButtonState.Pressed || Keyboard.GetState().IsKeyDown(Keys.Escape))
-        //     Exit();
-
-        // TODO: Add your update logic here
-
-        base.Update(gameTime);
-    }
-
-    protected override void Draw(GameTime gameTime)
-    {
-        GraphicsDevice.Clear(Color.CornflowerBlue);
-
-        // TODO: Add your drawing code here
-
-        base.Draw(gameTime);
-    }
+    IEnumerator IEnumerable.GetEnumerator() => Components.GetEnumerator();
 }

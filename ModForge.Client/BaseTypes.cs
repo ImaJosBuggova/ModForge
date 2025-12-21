@@ -1,0 +1,83 @@
+using System.Collections;
+using System.Collections.Generic;
+using Microsoft.Xna.Framework;
+using ModForge.Client.Scenes;
+
+namespace ModForge.Client;
+
+public class GameObject : DrawableGameComponent, ICollection<GameObject>
+{
+    public readonly GameObject Parent;
+
+    public int Count => children.Count;
+
+    public bool IsReadOnly => false;
+
+    readonly List<GameObject> children = [];
+
+    public GameObject(ModForge modForge) : base(modForge) { }
+    public GameObject(GameObject parent) : base(parent.Game) { Parent = parent; }
+
+    public void Add(GameObject item)
+    {
+        children.Add(item);
+        Game.Components.Add(item);
+        item.Initialize();
+    }
+
+    public void Clear()
+    {
+        foreach (var child in children)
+        {
+            Game.Components.Remove(child);
+            child.Dispose();
+        }
+
+        children.Clear();
+    }
+
+    public bool Contains(GameObject item) => children.Contains(item);
+
+    public void CopyTo(GameObject[] array, int arrayIndex) => children.CopyTo(array, arrayIndex);
+
+    public bool Remove(GameObject item)
+    {
+        children.Remove(item);
+        Game.Components.Remove(item);
+        item.Dispose();
+        return true;
+    }
+
+    public IEnumerator<GameObject> GetEnumerator() => children.GetEnumerator();
+
+    IEnumerator IEnumerable.GetEnumerator() => children.GetEnumerator();
+}
+
+public class Object2D : GameObject
+{
+    public Rectangle Bounds { get; set; }
+
+    public Object2D(GameObject parent) : base(parent) { }
+}
+
+public class Object3D : GameObject
+{
+    public Quaternion Rotation { get; set; }
+
+    public Vector3 Scale { get; set; } = Vector3.One;
+
+    public Matrix World { get; set; } = Matrix.Identity;
+
+    public Vector3 Position
+    {
+        get => _position;
+        set
+        {
+            _position = value;
+            World = Matrix.CreateTranslation(_position);
+        }
+    }
+    Vector3 _position;
+
+    public Object3D(GameObject parent) : base(parent) { }
+}

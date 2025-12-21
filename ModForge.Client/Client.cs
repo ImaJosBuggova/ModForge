@@ -66,6 +66,9 @@ public class Client(string serverIP, IConvertible serverPort, string username)
         {
             while (Connected)
             {
+                var packet = Stream.HandlePacket();
+                if (packet is not KeyValuePair<byte, byte[]> p) break;
+                OnServerMessage?.Invoke(p);
                 // byte[] lengthBytes = readExact(4);
                 // if (lengthBytes == null) break;
                 // int length = BitConverter.ToInt32(lengthBytes);

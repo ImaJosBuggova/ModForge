@@ -14,7 +14,7 @@ public class Camera(ModForge modForge) : GameComponent(modForge)
             updateViewMatrix();
         }
     }
-    Vector3 _position = new Vector3(0, 2, 0);
+    Vector3 _position = new (0, 2, 0);
 
     public Quaternion Rotation
     { 

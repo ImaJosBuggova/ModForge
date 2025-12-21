@@ -47,6 +47,8 @@ public class Server
 
                 foreach(var np in Players.Where(x => x.Connected))
                     np.Stream.SendPacket(new KeyValuePair<byte, byte[]> (0, Encoding.UTF8.GetBytes($"{player.Username} joined the game")));
+
+                Console.WriteLine($"{player.Username} joined the game");
             }
             else if (msg.Key == 1) // GET CHUNK
             {
@@ -63,7 +65,7 @@ public class Server
                 int realY = request.Y - 128 + (int)center.Y;
                 int realZ = request.Z - 128 + (int)center.Z;
 
-                if(Math.Abs(request.X) > chunkRange && Math.Abs(request.Y) > chunkRange && Math.Abs(request.Z) > chunkRange) return;
+                if(Math.Abs(realX) > chunkRange || Math.Abs(realY) > chunkRange || Math.Abs(realZ) > chunkRange) return;
 
                 var chunk = ctx.Chunks.FirstOrDefault(x => x.X == realX && x.Y == realY && x.Z == realZ);
                 if(chunk == null)
@@ -100,6 +102,8 @@ public class Server
                         T = (byte)typeid
                     });
                 }
+
+                Console.WriteLine($"Sending chunk {chunk.X}, {chunk.Y}, {chunk.Z} with {blockData.Count} blocks to {client.Player.Username}");
 
                 client.Stream.SendPacket(new (1, new ChunkData
                 {
@@ -169,30 +173,28 @@ public class Server
 
     void handleClient(NetworkPlayer player)
     {
-        try
+        while (player.Connected)
         {
-            while (player.Connected)
-            {
-                var packet = player.Stream.HandlePacket();
-                if (packet is not KeyValuePair<byte, byte[]> p) break;
-                // byte[]? prefix = readExact(player.Stream, 4);
-                // if (prefix == null) break;
-
-                // byte[]? payload = readExact(player.Stream, BitConverter.ToInt32(prefix, 0));
-                // if (payload == null) break;
-
-                OnClientMessage?.Invoke(player, p);
-            }
+            var packet = player.Stream.HandlePacket();
+            if (packet is not KeyValuePair<byte, byte[]> p) break;
+            // byte[]? prefix = readExact(player.Stream, 4);
+            // if (prefix == null) break;
+            // byte[]? payload = readExact(player.Stream, BitConverter.ToInt32(prefix, 0));
+            // if (payload == null) break;
+            OnClientMessage?.Invoke(player, p);
+            // try
+            // {
+                
+            // }
+            // catch (Exception ex)
+            // {
+            //     Console.WriteLine($"Client error: {ex.Message}");
+            // }
+            
         }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"Client error: {ex.Message}");
-        }
-        finally
-        {
-            Console.WriteLine("Client disconnected");
-            Players.Remove(player);
-            try { player.Client.Close(); } catch { }
-        }
+        
+        Console.WriteLine("Client disconnected");
+        Players.Remove(player);
+        try { player.Client.Close(); } catch { }
     }
 }

@@ -7,8 +7,9 @@ public static class Extensions
     public static void SendPacket(this NetworkStream stream, KeyValuePair<byte, byte[]> packet)
     {
         stream.WriteByte(packet.Key);
-        stream.Write(BitConverter.GetBytes(packet.Value.Length), 0, 2);
+        stream.Write(BitConverter.GetBytes((ushort)packet.Value.Length), 0, 2);
         stream.Write(packet.Value, 0, packet.Value.Length);
+        //stream.Write(packet.Value);
     }
 
     public static KeyValuePair<byte, byte[]>? HandlePacket(this NetworkStream stream)
@@ -19,7 +20,7 @@ public static class Extensions
         byte[]? length = readExact(stream, 2);
         if (length == null) return null;
 
-        byte[]? value = readExact(stream, BitConverter.ToInt32(length, 0));
+        byte[]? value = readExact(stream, BitConverter.ToUInt16(length));
         if (value == null) return null;
 
         return new KeyValuePair<byte, byte[]>(key[0], value);

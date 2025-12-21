@@ -1,9 +1,9 @@
 using Microsoft.Xna.Framework;
-using ModForge.Client.BaseTypes;
+using ModForge.Client.Scenes;
 
 namespace ModForge.Client;
 
-public class Player(ModForge modForge) : Object3D(modForge)
+public class Player(Scene scene) : Object3D(scene)
 {
     
 

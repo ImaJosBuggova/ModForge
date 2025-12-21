@@ -2,7 +2,7 @@ using System;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
-using ModForge.Client.BaseTypes;
+using ModForge.Client.Scenes;
 
 namespace ModForge.Client.GUI
 {
@@ -19,7 +19,7 @@ namespace ModForge.Client.GUI
         double _caretBlinkTimer = 0;
         bool _showCaret = true;
 
-        public TextInput(Game game) : base(game) { }
+        public TextInput(Scene scene) : base(scene) { }
 
         protected override void LoadContent()
         {

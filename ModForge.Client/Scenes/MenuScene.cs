@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using ModForge.Client.GUI;
@@ -6,76 +7,63 @@ namespace ModForge.Client.Scenes;
 
 public class MenuScene(ModForge modForge) : Scene(modForge)
 {
+    //List<Button> buttons = [];
+
     public override void Initialize()
     {
         var vp = modForge.GraphicsDevice.Viewport;
 
-        int width  = vp.Width / 2;      // half screen width
+        int halfWidth  = modForge.GraphicsDevice.Viewport.Width / 2;      // half screen width
 
-        int x = (vp.Width - width) / 2;   // center horizontally
-        int y = (vp.Height - 300) / 2;  // center vertically
+        int x = halfWidth / 2;   // center horizontally
+        int y = (modForge.GraphicsDevice.Viewport.Height - 375) / 2;  // center vertically
 
         var texture = new Texture2D(modForge.GraphicsDevice, 1, 1);
         texture.SetData([Color.White]);
 
-        var singleplayerButton = new Button(modForge)
+        Add(new Button(this)
         {
             Text = "Singleplayer",
-            Bounds = new Rectangle(x, y, width, 50),
+            Bounds = new Rectangle(x, y += 70, halfWidth, 50),
             Texture = texture
-        };
+        });
 
-        //singleplayerButton.OnClick += () => modForge.SetScene(new SingleplayerScene(modForge));
-        modForge.Components.Add(singleplayerButton);
-        //AddObject2D(singleplayerButton);
-
-
-
-        y += 75;
-
-        var mpBtn = new Button(modForge)
+        var mpBtn = new Button(this)
         {
             Text = "Multiplayer",
-            Bounds = new Rectangle(x, y, width, 50),
+            Bounds = new Rectangle(x, y += 70, halfWidth, 50),
             Texture = texture
         };
+        mpBtn.OnClick += () =>
+        {
+            modForge.Clear();
+            modForge.Add(new MultiplayerScene(modForge));
+        };
 
-        mpBtn.OnClick += () => modForge.SetScene(new MultiplayerScene(modForge));
-
-        AddObject2D(mpBtn);
-
-        y += 75;
-
-        AddObject2D(new Button(modForge)
+        Add(mpBtn);
+        
+        Add(new Button(this)
         {
             Text = "Mods",
-            Bounds = new Rectangle(x, y, width, 50),
+            Bounds = new Rectangle(x, y += 70, halfWidth, 50),
             Texture = texture
         });
 
-        y += 75;
-
-        AddObject2D(new Button(modForge)
+        Add(new Button(this)
         {
             Text = "Settings",
-            Bounds = new Rectangle(x, y, width, 50),
+            Bounds = new Rectangle(x, y += 70, halfWidth, 50),
             Texture = texture
         });
 
-        y += 75;
-
-        var quitButton = new Button(modForge)
+        Add(new Button(this)
         {
             Text = "Quit",
-            Bounds = new Rectangle(x, y, width, 50),
+            Bounds = new Rectangle(x, y += 70, halfWidth, 50),
             Texture = texture
-        };
+        });
 
-        quitButton.OnClick += () => modForge.Exit();
-
-        AddObject2D(quitButton);
-
-        base.Initialize();
+        modForge.IsMouseVisible = true;
     }
 
     public override void Draw(GameTime gameTime)
@@ -83,4 +71,16 @@ public class MenuScene(ModForge modForge) : Scene(modForge)
         GraphicsDevice.Clear(Color.CornflowerBlue);
         base.Draw(gameTime);
     }
+
+    // protected override void UnloadContent()
+    // {
+        
+    //     base.UnloadContent();
+    // }
+
+    // protected override void Dispose(bool disposing)
+    // {
+    //     foreach (var button in buttons) Game.Components.Remove(button);
+    //     base.Dispose(disposing);
+    // }
 }

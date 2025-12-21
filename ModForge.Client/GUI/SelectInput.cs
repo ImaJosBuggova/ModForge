@@ -4,11 +4,11 @@ using System.Linq;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
-using ModForge.Client.BaseTypes;
+using ModForge.Client.Scenes;
 
 namespace ModForge.Client.GUI
 {
-    public class SelectInput(ModForge modForge) : Object2D(modForge)
+    public class SelectInput(Scene scene) : Object2D(scene)
     {
         public Dictionary<string, object> Values = [];
         public int SelectedIndex = 0;
@@ -29,7 +29,7 @@ namespace ModForge.Client.GUI
         {
             if(Texture == null)
             {
-                Texture = new Texture2D(modForge.GraphicsDevice, 1, 1);
+                Texture = new Texture2D(Game.GraphicsDevice, 1, 1);
                 Texture.SetData([Color.White]);
             }
 
