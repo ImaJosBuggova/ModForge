@@ -11,7 +11,7 @@ public class BasicBlock(GameScene gameScene) : Block(gameScene)
 
     public override void Draw(GameTime gameTime)
     {
-        Effect.Texture = texture ??= gameScene.Game.Content.Load<Texture2D>("blocks/stone");
+        Effect.Texture = texture ??= Game.Content.Load<Texture2D>("blocks/stone");
         base.Draw(gameTime);
     }
 }

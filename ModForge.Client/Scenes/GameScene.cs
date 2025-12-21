@@ -43,7 +43,7 @@ public class GameScene(ModForge modForge, Client client) : Scene(modForge)
                 {
                     var block = (Block)Activator.CreateInstance(Type.GetType(chunkData.TypeSet[svrBlock.T]), this);
                     block.Position = new Vector3(chunkX + svrBlock.X, chunkY + svrBlock.Y, chunkZ + svrBlock.Z);
-                    block.Initialize();
+                    //block.Initialize();
 
                     blockLoadQueue.Enqueue(block);
                 }
@@ -60,6 +60,8 @@ public class GameScene(ModForge modForge, Client client) : Scene(modForge)
                 Y = (byte)(y + 128),
                 Z = (byte)(z + 128)
             }.Serialize()));
+
+        Game.IsMouseVisible = false;
     }
 
     protected override void LoadContent()
@@ -69,12 +71,7 @@ public class GameScene(ModForge modForge, Client client) : Scene(modForge)
 
     public override void Update(GameTime gameTime)
     {
-        while (blockLoadQueue.TryDequeue(out var data))
-        {
-            Add(data);
-            //Game.Components.Add(data);
-            //Blocks.Add(data);
-        }
+        while (blockLoadQueue.TryDequeue(out var data)) Add(data);
 
         var mouse = Mouse.GetState();
         var center = new Point(
@@ -88,14 +85,4 @@ public class GameScene(ModForge modForge, Client client) : Scene(modForge)
 
         Camera.Update(gameTime);
     }
-
-    // public override void Draw(GameTime gameTime)
-    // {
-    //     base.Draw(gameTime);
-
-    //     foreach(var block in Blocks)
-    //     {
-    //         block.DrawModel(Camera.View, Camera.Projection);
-    //     }
-    // }
 }

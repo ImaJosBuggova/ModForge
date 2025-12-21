@@ -10,6 +10,7 @@ public class DbFactory : IDbContextFactory<GameContext>
     {
         _options = new DbContextOptionsBuilder<GameContext>()
             .UseSqlite($"Data Source={dbPath}")
+            .UseLazyLoadingProxies()
             .Options;
 
         // Ensure DB/schema exists

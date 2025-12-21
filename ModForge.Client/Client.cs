@@ -20,8 +20,6 @@ public class Client(string serverIP, IConvertible serverPort, string username)
 
     public bool Connected => client.Connected;
 
-    //public readonly Dictionary<string, Action<Client, string>> ServerCommands = [];
-
     readonly TcpClient client = new ();
     public NetworkStream Stream { get; private set; }
 
@@ -33,32 +31,12 @@ public class Client(string serverIP, IConvertible serverPort, string username)
 
         // Send register message
         Stream.SendPacket(new(0, Encoding.UTF8.GetBytes(username)));
-        //Send($"LOGIN {username}");
-        //using var writer = new StreamWriter(client.GetStream()) { AutoFlush = true };
-        //writer.WriteLine($"register {username}");
     }
 
     public void Disconnect()
     {
         try { client?.Close(); } catch { }
     }
-
-    // public void Send(string message)
-    // {
-    //     if (!Connected) return;
-
-    //     byte[] payload = Encoding.UTF8.GetBytes(message);
-
-    //     try
-    //     {
-    //         stream.Write(BitConverter.GetBytes(payload.Length), 0, 4);
-    //         stream.Write(payload, 0, payload.Length);
-    //     }
-    //     catch
-    //     {
-    //         Disconnect();
-    //     }
-    // }
 
     void listnerThread()
     {
@@ -69,21 +47,6 @@ public class Client(string serverIP, IConvertible serverPort, string username)
                 var packet = Stream.HandlePacket();
                 if (packet is not KeyValuePair<byte, byte[]> p) break;
                 OnServerMessage?.Invoke(p);
-                // byte[] lengthBytes = readExact(4);
-                // if (lengthBytes == null) break;
-                // int length = BitConverter.ToInt32(lengthBytes);
-
-                // Console.WriteLine(length);
-
-                // // Read payload
-                // byte[] data = readExact(length);
-                // if (data == null) break;
-
-                // string msg = Encoding.UTF8.GetString(data);
-
-                // Console.WriteLine(msg);
-
-                // OnServerMessage?.Invoke(msg);
             }
         }
         catch (Exception ex)
