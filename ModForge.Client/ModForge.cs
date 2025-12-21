@@ -41,5 +41,12 @@ public class ModForge : Game, ICollection<GameObject>
 
     public IEnumerator<GameObject> GetEnumerator() => (IEnumerator<GameObject>)Components.GetEnumerator();
 
+    protected override void Draw(GameTime gameTime)
+    {
+        GraphicsDevice.Clear(Color.CornflowerBlue);
+        base.Draw(gameTime);
+    }
+
+
     IEnumerator IEnumerable.GetEnumerator() => Components.GetEnumerator();
 }

@@ -14,7 +14,7 @@ public class MultiplayerScene(ModForge modForge) : Scene(modForge)
         int width  = vp.Width / 2;      // half screen width
 
         int x = (vp.Width - width) / 2;   // center horizontally
-        int y = (vp.Height - 100) / 2;  // center vertically
+        int y = (vp.Height - 250) / 2;  // center vertically
 
         var texture = new Texture2D(modForge.GraphicsDevice, 1, 1);
         texture.SetData([Color.White]);
@@ -25,21 +25,20 @@ public class MultiplayerScene(ModForge modForge) : Scene(modForge)
             Text = "127.0.0.1"
         };
         Add(ipInput);
-        //AddObject2D(ipInput);
 
         portInput = new TextInput(this)
         {
             Bounds = new Rectangle(x, y += 70, width, 50),
             Text = "7777"
         };
-        //AddObject2D(portInput);
+        Add(portInput);
 
         usernameInput = new TextInput(this)
         {
             Bounds = new Rectangle(x, y += 70, width, 50),
             Text = "Coco"
         };
-        //AddObject2D(usernameInput);
+        Add(usernameInput);
 
         var connectBtn = new Button(this)
         {
@@ -55,17 +54,10 @@ public class MultiplayerScene(ModForge modForge) : Scene(modForge)
 
             modForge.Clear();
             modForge.Add(new GameScene(modForge, client));
-            //modForge.Scene = ;
         };
 
-        //AddObject2D(connectBtn);
+        Add(connectBtn);
 
         base.Initialize();
-    }
-
-    public override void Draw(GameTime gameTime)
-    {
-        GraphicsDevice.Clear(Color.CornflowerBlue);
-        base.Draw(gameTime);
     }
 }

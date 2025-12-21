@@ -1,7 +1,6 @@
 using System.Collections;
 using System.Collections.Generic;
 using Microsoft.Xna.Framework;
-using ModForge.Client.Scenes;
 
 namespace ModForge.Client;
 
@@ -22,7 +21,7 @@ public class GameObject : DrawableGameComponent, ICollection<GameObject>
     {
         children.Add(item);
         Game.Components.Add(item);
-        item.Initialize();
+        //item.Initialize();
     }
 
     public void Clear()
@@ -53,14 +52,12 @@ public class GameObject : DrawableGameComponent, ICollection<GameObject>
     IEnumerator IEnumerable.GetEnumerator() => children.GetEnumerator();
 }
 
-public class Object2D : GameObject
+public class Object2D(GameObject parent) : GameObject(parent)
 {
     public Rectangle Bounds { get; set; }
-
-    public Object2D(GameObject parent) : base(parent) { }
 }
 
-public class Object3D : GameObject
+public class Object3D(GameObject parent) : GameObject(parent)
 {
     public Quaternion Rotation { get; set; }
 
@@ -78,6 +75,4 @@ public class Object3D : GameObject
         }
     }
     Vector3 _position;
-
-    public Object3D(GameObject parent) : base(parent) { }
 }

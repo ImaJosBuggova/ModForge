@@ -17,7 +17,6 @@ public class MenuScene(ModForge modForge) : Scene(modForge)
 
         int x = halfWidth / 2;   // center horizontally
         int y = (modForge.GraphicsDevice.Viewport.Height - 375) / 2;  // center vertically
-
         var texture = new Texture2D(modForge.GraphicsDevice, 1, 1);
         texture.SetData([Color.White]);
 
@@ -37,7 +36,9 @@ public class MenuScene(ModForge modForge) : Scene(modForge)
         mpBtn.OnClick += () =>
         {
             modForge.Clear();
-            modForge.Add(new MultiplayerScene(modForge));
+            var mpScene = new MultiplayerScene(modForge);
+            mpScene.Initialize();
+            modForge.Add(mpScene);
         };
 
         Add(mpBtn);

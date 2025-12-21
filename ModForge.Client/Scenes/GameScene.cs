@@ -71,7 +71,8 @@ public class GameScene(ModForge modForge, Client client) : Scene(modForge)
     {
         while (blockLoadQueue.TryDequeue(out var data))
         {
-            Game.Components.Add(data);
+            Add(data);
+            //Game.Components.Add(data);
             //Blocks.Add(data);
         }
 
