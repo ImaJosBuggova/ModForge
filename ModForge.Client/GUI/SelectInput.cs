@@ -8,7 +8,7 @@ using ModForge.Client.Scenes;
 
 namespace ModForge.Client.GUI
 {
-    public class SelectInput(Scene scene) : Object2D(scene)
+    public class SelectInput(GameObject parent) : Object2D(parent)
     {
         public Dictionary<string, object> Values = [];
         public int SelectedIndex = 0;
@@ -23,18 +23,7 @@ namespace ModForge.Client.GUI
         private Rectangle _leftButton;
         private Rectangle _rightButton;
 
-        public Texture2D Texture;
-
-        public override void Initialize()
-        {
-            if(Texture == null)
-            {
-                Texture = new Texture2D(Game.GraphicsDevice, 1, 1);
-                Texture.SetData([Color.White]);
-            }
-
-            base.Initialize();
-        }
+        public Texture2D Texture = Utils.BlankTexture(parent.GraphicsDevice);
 
         protected override void LoadContent()
         {
@@ -46,12 +35,11 @@ namespace ModForge.Client.GUI
 
         public override void Update(GameTime gameTime)
         {
-            MouseState mouse = Mouse.GetState();
+            MouseState mouse = Microsoft.Xna.Framework.Input.Mouse.GetState();
 
             // Update button rectangles based on Bounds
-            int btnWidth = Bounds.Height; // square buttons
-            _leftButton = new Rectangle(Bounds.X, Bounds.Y, btnWidth, Bounds.Height);
-            _rightButton = new Rectangle(Bounds.Right - btnWidth, Bounds.Y, btnWidth, Bounds.Height);
+            _leftButton = new Rectangle(Bounds.X, Bounds.Y, Bounds.Height, Bounds.Height);
+            _rightButton = new Rectangle(Bounds.Right - Bounds.Height, Bounds.Y, Bounds.Height, Bounds.Height);
 
             // Click detection
             if (_prevMouse.LeftButton == ButtonState.Released &&

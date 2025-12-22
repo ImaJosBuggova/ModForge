@@ -31,7 +31,6 @@
             "type": "process",
             "args": [
                 "publish",
-                "${workspaceFolder}/ModForge.Client/ModForge.Client.csproj",
                 "/property:GenerateFullPaths=true",
                 "/consoleloggerparameters:NoSummary;ForceNoAlign"
             ],
@@ -43,9 +42,7 @@
             "type": "process",
             "args": [
                 "watch",
-                "run",
-                "--project",
-                "${workspaceFolder}/ModForge.Client/ModForge.Client.csproj"
+                "run"
             ],
             "problemMatcher": "$msCompile"
         },
@@ -55,7 +52,6 @@
             "type": "process",
             "args": [
                 "build",
-                "${workspaceFolder}/ModForge.Client/ModForge.Client.csproj",
                 "/property:GenerateFullPaths=true",
                 "/consoleloggerparameters:NoSummary;ForceNoAlign"
             ],

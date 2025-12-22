@@ -35,7 +35,7 @@ public class Button(GameObject parent) : Object2D(parent)
 
     public override void Update(GameTime gameTime)
     {
-        var mouse = Mouse.GetState();
+        var mouse = Microsoft.Xna.Framework.Input.Mouse.GetState();
         Point mousePos = mouse.Position;
 
         IsHovered = Bounds.Contains(mousePos);

@@ -1,25 +1,22 @@
-using System;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
-using ModForge.Client.Scenes;
 
 namespace ModForge.Client.GUI
 {
-    public class TextInput : Object2D
+    public class TextInput(GameObject parent) : Object2D(parent)
     {
         public string Text = "";
         public SpriteFont Font;
+        public Texture2D rect = Utils.BlankTexture(parent.GraphicsDevice);
         public Color TextColor = Color.White;
-        public Color BackgroundColor = new Color(20, 20, 20, 180);
+        public Color BackgroundColor = new (20, 20, 20, 180);
         public Color BorderColor = Color.White;
 
         SpriteBatch spriteBatch;
         bool _focused = false;
         double _caretBlinkTimer = 0;
         bool _showCaret = true;
-
-        public TextInput(Scene scene) : base(scene) { }
 
         protected override void LoadContent()
         {
@@ -30,7 +27,7 @@ namespace ModForge.Client.GUI
 
         public override void Update(GameTime gameTime)
         {
-            MouseState mouse = Mouse.GetState();
+            MouseState mouse = Microsoft.Xna.Framework.Input.Mouse.GetState();
             KeyboardState kb = Keyboard.GetState();
 
             // Check focus
@@ -113,23 +110,22 @@ namespace ModForge.Client.GUI
             // Numpad
             if (key >= Keys.NumPad0 && key <= Keys.NumPad9)
                 return (char)('0' + (key - Keys.NumPad0));
-        
+
             // SPECIAL CHARACTERS (OEM)
-            switch (key)
+            return key switch
             {
-                case Keys.OemPeriod:         return '.';            // .
-                case Keys.OemComma:          return ',';            // ,
-                case Keys.OemMinus:          return shift ? '_' : '-';
-                case Keys.OemPlus:           return shift ? '+' : '=';
-                case Keys.OemSemicolon:      return shift ? ':' : ';';
-                case Keys.OemQuotes:         return shift ? '"' : '\'';
-                case Keys.OemQuestion:       return shift ? '?' : '/';
-                case Keys.OemPipe:           return shift ? '|' : '\\';
-                case Keys.OemOpenBrackets:   return shift ? '{' : '[';
-                case Keys.OemCloseBrackets:  return shift ? '}' : ']';
-            }
-        
-            return '\0';
+                Keys.OemPeriod => '.',
+                Keys.OemComma => ',',
+                Keys.OemMinus => shift ? '_' : '-',
+                Keys.OemPlus => shift ? '+' : '=',
+                Keys.OemSemicolon => shift ? ':' : ';',
+                Keys.OemQuotes => shift ? '"' : '\'',
+                Keys.OemQuestion => shift ? '?' : '/',
+                Keys.OemPipe => shift ? '|' : '\\',
+                Keys.OemOpenBrackets => shift ? '{' : '[',
+                Keys.OemCloseBrackets => shift ? '}' : ']',
+                _ => '\0',
+            };
         }
 
         public override void Draw(GameTime gameTime)
@@ -137,7 +133,7 @@ namespace ModForge.Client.GUI
             spriteBatch.Begin();
 
             // background
-            Texture2D rect = GetWhiteTexture();
+            //Texture2D rect = GetWhiteTexture();
             spriteBatch.Draw(rect, Bounds, BackgroundColor);
 
             // border
@@ -162,18 +158,6 @@ namespace ModForge.Client.GUI
             }
 
             spriteBatch.End();
-        }
-
-        // Utility: make a 1×1 white texture
-        private Texture2D _whiteTex;
-        private Texture2D GetWhiteTexture()
-        {
-            if (_whiteTex == null)
-            {
-                _whiteTex = new Texture2D(GraphicsDevice, 1, 1);
-                _whiteTex.SetData(new[] { Color.White });
-            }
-            return _whiteTex;
         }
 
         private void DrawBorder(SpriteBatch sb, Texture2D tex, Rectangle rect, int thickness, Color color)
