@@ -1,8 +1,6 @@
-using System.Collections.Generic;
-using System.Numerics;
 using ModForge.Server.Model;
 
-namespace ModForge.Server;
+namespace ModForge.Server.World;
 
 public class FlatWorldGen : WorldGen
 { 

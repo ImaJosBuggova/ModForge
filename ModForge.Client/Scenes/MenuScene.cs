@@ -24,11 +24,7 @@ public class MenuScene(ModForge modForge) : Scene(modForge)
             Text = "Multiplayer",
             Bounds = new Rectangle(x, y += 70, halfWidth, 50)
         };
-        mpBtn.OnClick += () =>
-        {
-            Game.Clear();
-            Game.Add(new MultiplayerScene(Game));
-        };
+        mpBtn.OnClick += () => Game.Scene = new MultiplayerScene(Game);
 
         Add(mpBtn);
         
@@ -44,11 +40,13 @@ public class MenuScene(ModForge modForge) : Scene(modForge)
             Bounds = new Rectangle(x, y += 70, halfWidth, 50)
         });
 
-        Add(new Button(this)
+        var quitBtn = new Button(this)
         {
             Text = "Quit",
             Bounds = new Rectangle(x, y += 70, halfWidth, 50)
-        });
+        };
+        quitBtn.OnClick += () => Game.Exit();
+        Add(quitBtn);
 
         Game.IsMouseVisible = true;
     }

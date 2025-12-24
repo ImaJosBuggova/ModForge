@@ -1,9 +1,10 @@
+using System;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Input;
 
 namespace ModForge.Client;
 
-public class Camera(ModForge modForge) : GameComponent(modForge)
+public class Camera : IGameComponent, IUpdateable // GameComponent(modForge)
 {
     public Vector3 Position
     {
@@ -38,19 +39,38 @@ public class Camera(ModForge modForge) : GameComponent(modForge)
     }
     float _fieldOfView = MathHelper.ToRadians(45f);
 
+    public float AspectRatio
+    {
+        get => _fieldOfView;
+        set
+        {
+            _aspectRatio = value;
+            updateProjectionMatrix();
+        }
+    }
+    float _aspectRatio = 16f / 9f;
+
+    public Vector3 Forward { get; private set; }
     public Matrix View { get; private set; }
     public Matrix Projection { get; private set; }
+
+    public bool Enabled { get; set; } = true;
+
+    public int UpdateOrder { get; set; }
 
     private float _moveSpeed = 5f;
     private float _mouseSensitivity = 0.003f;
 
-    public override void Initialize()
+    public event EventHandler<EventArgs> EnabledChanged;
+    public event EventHandler<EventArgs> UpdateOrderChanged;
+
+    public void Initialize()
     {
         updateViewMatrix();
         updateProjectionMatrix();
     }
 
-    public override void Update(GameTime gameTime)
+    public void Update(GameTime gameTime)
     {
         var kb = Keyboard.GetState();
         float delta = (float)gameTime.ElapsedGameTime.TotalSeconds;
@@ -92,7 +112,8 @@ public class Camera(ModForge modForge) : GameComponent(modForge)
     {
         Projection = Matrix.CreatePerspectiveFieldOfView(
             _fieldOfView,
-            modForge.GraphicsDevice.Viewport.AspectRatio,
+            _aspectRatio,
+            //modForge.GraphicsDevice.Viewport.AspectRatio,
             0.1f,
             100f
         );
@@ -100,19 +121,7 @@ public class Camera(ModForge modForge) : GameComponent(modForge)
 
     void updateViewMatrix()
     {
-        Matrix rotationMatrix = Matrix.CreateFromYawPitchRoll(Rotation.Y, Rotation.X, 0f);
-
-        Vector3 forward = Vector3.Transform(Vector3.Forward, rotationMatrix);
-
-        View = Matrix.CreateLookAt(
-            Position,
-            Position + forward,
-            Vector3.Up
-        );
-        // View = Matrix.CreateLookAt(
-        //     Position, 
-        //     Position + Vector3.Transform(Vector3.Forward, Matrix.CreateFromYawPitchRoll(Rotation.Y, Rotation.X, 0f)), 
-        //     Vector3.Up
-        // );
+        Forward = Vector3.Transform(Vector3.Forward, Matrix.CreateFromYawPitchRoll(Rotation.Y, Rotation.X, 0f));
+        View = Matrix.CreateLookAt(Position, Position + Forward, Vector3.Up);
     }
 }

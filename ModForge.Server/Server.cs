@@ -103,6 +103,7 @@ public class Server
                     });
                 }
 
+                if(blockData.Count == 0) return;
                 Console.WriteLine($"Sending chunk {chunk.X}, {chunk.Y}, {chunk.Z} with {blockData.Count} blocks to {client.Player.Username}");
 
                 client.Stream.SendPacket(new (1, new ChunkData

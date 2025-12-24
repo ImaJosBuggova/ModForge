@@ -7,9 +7,13 @@
       {
         "name": "Client",
         "preLaunchTask": "build client",
-        "type": "dotnet",
+        "type": "coreclr",
         "request": "launch",
-        "projectPath": "${workspaceFolder}/ModForge.Client/ModForge.Client.csproj"
+        "program": "${workspaceFolder}/ModForge.Client/bin/Debug/net8.0/ModForge.Client.exe",
+        "args": [],
+        "cwd": "${workspaceFolder}/ModForge.Client",
+        "stopAtEntry": false,
+        "console": "integratedTerminal"
       },
       {
         "name": "Server",

@@ -17,4 +17,14 @@ public abstract class WorldGen
     {
         throw new NotImplementedException();
     }
+
+    public virtual (int x, int y, int z) GetPlayerChunkPosition(int x, int y, int z)
+    {
+        throw new NotImplementedException();
+    }
+
+    public virtual (int x, int y, int z) GetSpawnPosition()
+    {
+        throw new NotImplementedException();
+    }
 }

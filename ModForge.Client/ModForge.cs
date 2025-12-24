@@ -3,6 +3,8 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Input;
+using ModForge.Client.Scenes;
 
 namespace ModForge.Client;
 
@@ -12,10 +14,33 @@ public class ModForge : Game, ICollection<GameObject>
 
     public bool IsReadOnly => false;
 
+    public bool LockMouse { get; set; }
+
+    public Scene Scene
+    {
+        get => _scene;
+        set
+        {
+            Clear();
+            if(value == null) return;
+
+            Add(value);
+            _scene = value;
+        }
+    }
+    Scene _scene;
+
     public ModForge()
     {
-        _ = new GraphicsDeviceManager(this);
         Content.RootDirectory = "Content";
+
+        using var manager = new GraphicsDeviceManager(this)
+        {
+            PreferredBackBufferWidth = 1920,
+            PreferredBackBufferHeight = 1080
+        };
+        manager.ApplyChanges();
+
     }
 
     public void Add(GameObject item) => Components.Add(item);
@@ -41,12 +66,18 @@ public class ModForge : Game, ICollection<GameObject>
 
     public IEnumerator<GameObject> GetEnumerator() => (IEnumerator<GameObject>)Components.GetEnumerator();
 
+    protected override void Update(GameTime gameTime)
+    {
+        base.Update(gameTime);
+        if(LockMouse) Mouse.SetPosition(Window.ClientBounds.Width / 2, Window.ClientBounds.Height / 2);
+    }
+
+
     protected override void Draw(GameTime gameTime)
     {
         GraphicsDevice.Clear(Color.CornflowerBlue);
         base.Draw(gameTime);
     }
-
 
     IEnumerator IEnumerable.GetEnumerator() => Components.GetEnumerator();
 }

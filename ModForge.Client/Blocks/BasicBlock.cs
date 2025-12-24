@@ -4,7 +4,7 @@ using ModForge.Client.Scenes;
 
 namespace ModForge.Client.Blocks;
 
-public class BasicBlock(GameScene gameScene) : Block(gameScene)
+public class BasicBlock(GameObject parent) : Block(parent)
 {
     static Texture2D texture;
 

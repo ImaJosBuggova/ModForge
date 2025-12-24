@@ -53,8 +53,16 @@ namespace ModForge.Client.Rendering
                 3, 2, 0,
 
                 // BACK
-                6, 5, 4, 
-                7, 6, 4,
+                4, 5, 6, 
+                4, 6, 7,
+                
+                // LEFT
+                18, 17, 16, 
+                19, 18, 16,
+
+                // RIGHT
+                20, 21, 22, 
+                20, 22, 23,
 
                 // TOP
                 10, 9, 8, 
@@ -62,15 +70,7 @@ namespace ModForge.Client.Rendering
 
                 // BOTTOM
                 12, 13, 14, 
-                12, 14, 15,
-
-                // LEFT
-                18, 17, 16, 
-                19, 18, 16,
-
-                // RIGHT
-                22, 21, 20, 
-                23, 22, 20
+                12, 14, 15
             };
 
 

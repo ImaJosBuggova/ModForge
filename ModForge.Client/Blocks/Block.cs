@@ -5,10 +5,18 @@ using ModForge.Client.Scenes;
 
 namespace ModForge.Client.Blocks;
 
-public abstract class Block(GameScene scene) : Object3D(scene)
+public abstract class Block : Object3D
 {
+    public BoundingBox BoundingBox { get; private set; }
+
     static BlockModelRenderer renderer;
     protected static BasicEffect Effect;
+
+    public Block(GameObject parent) : base(parent)
+    {
+        PositionChanged += (s, e) => updateBoundingBox();
+        updateBoundingBox();
+    }
 
     protected override void LoadContent()
     {
@@ -23,9 +31,11 @@ public abstract class Block(GameScene scene) : Object3D(scene)
     public override void Draw(GameTime gameTime)
     {
         Effect.World = World;
-        Effect.View = scene.Camera.View;
-        Effect.Projection = scene.Camera.Projection;
+        Effect.View = Game.Scene.Camera.View;
+        Effect.Projection = Game.Scene.Camera.Projection;
 
         renderer.Draw(Effect);
     }
+
+    void updateBoundingBox() => BoundingBox = new BoundingBox(Position, Position + Vector3.One);
 }

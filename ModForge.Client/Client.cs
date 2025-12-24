@@ -1,31 +1,22 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Linq;
 using System.Net.Sockets;
-using System.Net.WebSockets;
 using System.Text;
 using System.Threading;
 using ModForge.Core;
 
 namespace ModForge.Client;
 
-public class Client(string serverIP, IConvertible serverPort, string username)
+public static class Client
 {
-    public event Action<KeyValuePair<byte, byte[]>> OnServerMessage; 
+    public static event Action<KeyValuePair<byte, byte[]>> OnServerMessage;
+    public static NetworkStream Stream { get; private set; }
+    
+    static readonly TcpClient client = new ();
 
-    public readonly string ServerIP = serverIP;
-    public readonly short ServerPort = Convert.ToInt16(serverPort);
-    public readonly string Username = username ?? "";
-
-    public bool Connected => client.Connected;
-
-    readonly TcpClient client = new ();
-    public NetworkStream Stream { get; private set; }
-
-    public void Connect()
+    public static void Connect(string ip, short port, string username)
     {
-        client.Connect(ServerIP, ServerPort);
+        client.Connect(ip, port);
         Stream = client.GetStream();
         new Thread(listnerThread) { IsBackground = true }.Start();
 
@@ -33,16 +24,16 @@ public class Client(string serverIP, IConvertible serverPort, string username)
         Stream.SendPacket(new(0, Encoding.UTF8.GetBytes(username)));
     }
 
-    public void Disconnect()
+    public static void Disconnect()
     {
         try { client?.Close(); } catch { }
     }
 
-    void listnerThread()
+    static void listnerThread()
     {
         try
         {
-            while (Connected)
+            while (client.Connected)
             {
                 var packet = Stream.HandlePacket();
                 if (packet is not KeyValuePair<byte, byte[]> p) break;

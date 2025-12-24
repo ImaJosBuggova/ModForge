@@ -1,3 +1,4 @@
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using Microsoft.Xna.Framework;
@@ -6,6 +7,8 @@ namespace ModForge.Client;
 
 public class GameObject : DrawableGameComponent, ICollection<GameObject>
 {
+    public new ModForge Game => (ModForge)base.Game;
+    
     public readonly GameObject Parent;
 
     public int Count => children.Count;
@@ -72,7 +75,10 @@ public class Object3D(GameObject parent) : GameObject(parent)
         {
             _position = value;
             World = Matrix.CreateTranslation(_position);
+            PositionChanged?.Invoke(this, EventArgs.Empty);
         }
     }
     Vector3 _position;
+
+    public event EventHandler PositionChanged;
 }

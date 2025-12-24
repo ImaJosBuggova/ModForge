@@ -1,3 +1,4 @@
+using System;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using ModForge.Client.GUI;
@@ -43,11 +44,11 @@ public class MultiplayerScene(ModForge modForge) : Scene(modForge)
 
         connectBtn.OnClick += () =>
         {
-            var client = new Client(ipInput.Text, portInput.Text, usernameInput.Text);
-            client.Connect();
+            Client.Connect(ipInput.Text, Convert.ToInt16(portInput.Text), usernameInput.Text);
+            // var client = new Client();
+            // client.Connect();
 
-            Game.Clear();
-            Game.Add(new GameScene(Game, client));
+            Game.Scene = new GameScene(Game);
         };
 
         Add(connectBtn);
