@@ -14,6 +14,8 @@ namespace ModForge.Client.Rendering
         {
             if (VertexBuffer == null || IndexBuffer == null || effect == null) return;
 
+            //GraphicsDevice.DepthStencilState = DepthStencilState.Default;
+
             GraphicsDevice.SetVertexBuffer(VertexBuffer);
             GraphicsDevice.Indices = IndexBuffer;
 

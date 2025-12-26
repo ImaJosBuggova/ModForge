@@ -29,6 +29,7 @@ public class Chunk : GameObject
         {
             var block = (Block)Activator.CreateInstance(types[svrBlock.T], this);
             block.Position = new Vector3(chunkX + svrBlock.X, chunkY + svrBlock.Y, chunkZ + svrBlock.Z);
+            //block.DrawOrder = 2;
             //block.Initialize();
             blockLoadQueue.Enqueue(block);
         }

@@ -10,6 +10,9 @@ public abstract class Block : Object3D
     public BoundingBox BoundingBox { get; private set; }
 
     static BlockModelRenderer renderer;
+
+    
+
     protected static BasicEffect Effect;
 
     public Block(GameObject parent) : base(parent)
@@ -37,5 +40,8 @@ public abstract class Block : Object3D
         renderer.Draw(Effect);
     }
 
-    void updateBoundingBox() => BoundingBox = new BoundingBox(Position, Position + Vector3.One);
+    void updateBoundingBox() => BoundingBox = new BoundingBox(
+        Position - Vector3.One * 0.5f,
+        Position + Vector3.One * 0.5f
+    );
 }

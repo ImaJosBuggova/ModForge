@@ -16,19 +16,14 @@ public class GameScene(ModForge modForge) : Scene(modForge)
     public Player Player { get; private set; }
 
     public InputManager InputManager { get; private set; } = new InputManager(modForge);
-    //public Camera Camera { get; private set; } = new Camera(modForge);
-
-    // public List<Block> Blocks { get; private set; } = [];
-
-    // ConcurrentQueue<Block> blockLoadQueue = new();
 
     public override void Initialize()
     {
         base.Initialize();
 
         Player = new Player(this);
-        Player.Initialize();
-        //Camera.Initialize();
+        Game.Components.Add(InputManager);
+        Add(Player);
 
         Client.OnServerMessage += msg =>
         {
@@ -50,16 +45,4 @@ public class GameScene(ModForge modForge) : Scene(modForge)
         Game.IsMouseVisible = false;
         Game.LockMouse = true;
     }
-
-    protected override void LoadContent()
-    {
-        base.LoadContent();
-    }
-
-    // public override void Update(GameTime gameTime)
-    // {
-        
-
-    //     //Mouse.SetPosition(center.X, center.Y);
-    // }
 }

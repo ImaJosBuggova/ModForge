@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
 using ModForge.Client.Scenes;
 
@@ -43,6 +44,14 @@ public class ModForge : Game, ICollection<GameObject>
 
     }
 
+    protected override void Initialize()
+    {
+        base.Initialize();
+
+        //GraphicsDevice.DepthStencilState = DepthStencilState.DepthRead;
+    }
+
+
     public void Add(GameObject item) => Components.Add(item);
 
     public void Clear()
@@ -76,6 +85,7 @@ public class ModForge : Game, ICollection<GameObject>
     protected override void Draw(GameTime gameTime)
     {
         GraphicsDevice.Clear(Color.CornflowerBlue);
+        GraphicsDevice.DepthStencilState = DepthStencilState.Default;
         base.Draw(gameTime);
     }
 

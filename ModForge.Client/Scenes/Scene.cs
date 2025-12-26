@@ -15,13 +15,13 @@ public abstract class Scene(ModForge modForge) : GameObject(modForge)
 
     public override void Update(GameTime gameTime)
     {
-        var mouse = Mouse.GetState();
-        var center = new Point(
-            GraphicsDevice.Viewport.Width / 2,
-            GraphicsDevice.Viewport.Height / 2
-        );
+        // var mouse = Mouse.GetState();
+        // var center = new Point(
+        //     GraphicsDevice.Viewport.Width / 2,
+        //     GraphicsDevice.Viewport.Height / 2
+        // );
 
-        Camera.ApplyMouseDelta(mouse.X - center.X, mouse.Y - center.Y);
+        //Camera.ApplyMouseDelta(mouse.X - center.X, mouse.Y - center.Y);
 
         
 
