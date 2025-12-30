@@ -1,6 +1,4 @@
-using System;
 using Microsoft.Xna.Framework;
-using Microsoft.Xna.Framework.Input;
 
 namespace ModForge.Client.Scenes;
 
@@ -10,7 +8,7 @@ public abstract class Scene(ModForge modForge) : GameObject(modForge)
 
     public override void Initialize()
     {
-        Game.Components.Add(Camera);
+        //Game.Components.Add(Camera);
     }
 
     public override void Update(GameTime gameTime)

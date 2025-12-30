@@ -111,6 +111,7 @@ public class Server
                     X = request.X,
                     Y = request.Y,
                     Z = request.Z,
+                    Size = 16,
                     Blocks = [.. blockData],
                     TypeSet = [.. typeList]
                 }.Serialize()));

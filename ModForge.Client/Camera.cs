@@ -1,10 +1,8 @@
-using System;
 using Microsoft.Xna.Framework;
-using Microsoft.Xna.Framework.Input;
 
 namespace ModForge.Client;
 
-public class Camera : IGameComponent //, IUpdateable // GameComponent(modForge)
+public class Camera // : IGameComponent //, IUpdateable // GameComponent(modForge)
 {
     public Vector3 Position
     {
@@ -54,14 +52,7 @@ public class Camera : IGameComponent //, IUpdateable // GameComponent(modForge)
     public Matrix View { get; private set; }
     public Matrix Projection { get; private set; }
 
-    public bool Enabled { get; set; } = true;
-
-    public int UpdateOrder { get; set; }
-
-    public event EventHandler<EventArgs> EnabledChanged;
-    public event EventHandler<EventArgs> UpdateOrderChanged;
-
-    public void Initialize()
+    public Camera()
     {
         updateViewMatrix();
         updateProjectionMatrix();

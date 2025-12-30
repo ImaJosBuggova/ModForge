@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
@@ -9,8 +10,33 @@ using ModForge.Client.World;
 
 namespace ModForge.Client;
 
+public abstract class Stat(object value)
+{
+    protected object _value = value;
+    public event EventHandler StatChanged;
+    protected void OnStatChanged() => StatChanged?.Invoke(this, EventArgs.Empty);
+}
+
+public class Stat<T>(T value) : Stat(value)
+{
+    public  T Value
+    {
+        get => (T)_value;
+        set
+        {
+            _value = value;
+            OnStatChanged();
+        }
+    }
+}
+
 public class Player(GameScene scene) : Object3D(scene)
 {
+    public readonly Dictionary<string, Stat> Stats = new()
+    {
+        { "Health", new Stat<int>(20) }
+    };
+
     public BoundingBox PlayerBounds
     {
         get
@@ -37,6 +63,9 @@ public class Player(GameScene scene) : Object3D(scene)
         {
             VertexColorEnabled = true
         };
+
+        // TODO: debug
+        Position = new Vector3(0, 1, 0);
     }
 
     public override void Update(GameTime gameTime)
@@ -50,18 +79,26 @@ public class Player(GameScene scene) : Object3D(scene)
             -(float)Math.Cos(Game.Scene.Camera.Rotation.Y)
         ));
 
+        Vector3 movement = Vector3.Zero;
+
         if(scene.InputManager.IsPressed("MoveForward"))
-            Position += forward * _moveSpeed * delta;
+            movement += forward;
         if(scene.InputManager.IsPressed("MoveBackward"))
-            Position -= forward * _moveSpeed * delta;
+            movement -= forward;
         if(scene.InputManager.IsPressed("MoveLeft"))
-            Position -= Vector3.Normalize(Vector3.Cross(forward, Vector3.Up)) * _moveSpeed * delta;
+            movement -= Vector3.Normalize(Vector3.Cross(forward, Vector3.Up));
         if(scene.InputManager.IsPressed("MoveRight"))
-            Position += Vector3.Normalize(Vector3.Cross(forward, Vector3.Up)) * _moveSpeed * delta;
+            movement += Vector3.Normalize(Vector3.Cross(forward, Vector3.Up));
         if(scene.InputManager.IsPressed("Jump"))
-            Position += Vector3.Up * _moveSpeed * delta;
+            movement += Vector3.Up;
         if(scene.InputManager.IsPressed("Crouch"))
-            Position -= Vector3.Up * _moveSpeed * delta;
+            movement -= Vector3.Up;
+
+        if (movement != Vector3.Zero)
+        {
+            movement = Vector3.Normalize(movement) * _moveSpeed * delta;
+            moveWithCollision(movement);
+        }
 
         // update camera
         var mouse = Mouse.GetState();
@@ -110,5 +147,11 @@ public class Player(GameScene scene) : Object3D(scene)
             
             boundingBoxRenderer.Draw(boundingBoxEffect);
         }
+    }
+
+    void moveWithCollision(Vector3 movement)
+    {
+        Position += movement;
+        if (scene.OfType<Chunk>().SelectMany(c => c.OfType<Block>()).Any(x => x.BoundingBox.Intersects(PlayerBounds))) Position -= movement;
     }
 }

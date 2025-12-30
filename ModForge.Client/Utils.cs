@@ -5,6 +5,22 @@ namespace ModForge.Client;
 
 public static class Utils
 {
+    public static Vector3 Size(this BoundingBox b)
+        => b.Max - b.Min;
+    
+    public static bool Intersects(this Ray ray, BoundingBox box, out float distance)
+    {
+        float? d = ray.Intersects(box);
+        if (d.HasValue)
+        {
+            distance = d.Value;
+            return true;
+        }
+
+        distance = float.MaxValue;
+        return false;
+    }
+
     public static Texture2D BlankTexture(GraphicsDevice graphicsDevice)
     {
         if(_blankTexture == null)

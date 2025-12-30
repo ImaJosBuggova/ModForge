@@ -1,10 +1,5 @@
 using System;
-using System.Collections.Concurrent;
-using System.Collections.Generic;
-using Microsoft.Xna.Framework;
-using Microsoft.Xna.Framework.Graphics;
-using Microsoft.Xna.Framework.Input;
-using ModForge.Client.Blocks;
+using ModForge.Client.GUI;
 using ModForge.Client.World;
 using ModForge.Core;
 using ModForge.Core.Network;
@@ -14,6 +9,7 @@ namespace ModForge.Client.Scenes;
 public class GameScene(ModForge modForge) : Scene(modForge)
 {
     public Player Player { get; private set; }
+    public PlayerHUD PlayerHUD { get; private set; }
 
     public InputManager InputManager { get; private set; } = new InputManager(modForge);
 
@@ -22,8 +18,11 @@ public class GameScene(ModForge modForge) : Scene(modForge)
         base.Initialize();
 
         Player = new Player(this);
+        PlayerHUD = new PlayerHUD(this);
+        PlayerHUD.DrawOrder = 2;
         Game.Components.Add(InputManager);
         Add(Player);
+        Game.Components.Add(PlayerHUD);
 
         Client.OnServerMessage += msg =>
         {
