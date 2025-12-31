@@ -4,6 +4,7 @@ using System.Text;
 using ModForge.Server.Model;
 using ModForge.Core;
 using ModForge.Core.Network;
+using System.Reflection.Metadata.Ecma335;
 
 namespace ModForge.Server;
 
@@ -104,7 +105,7 @@ public class Server
                 }
 
                 if(blockData.Count == 0) return;
-                Console.WriteLine($"Sending chunk {chunk.X}, {chunk.Y}, {chunk.Z} with {blockData.Count} blocks to {client.Player.Username}");
+                //Console.WriteLine($"Sending chunk {chunk.X}, {chunk.Y}, {chunk.Z} with {blockData.Count} blocks to {client.Player.Username}");
 
                 client.Stream.SendPacket(new (1, new ChunkData
                 {
@@ -115,6 +116,27 @@ public class Server
                     Blocks = [.. blockData],
                     TypeSet = [.. typeList]
                 }.Serialize()));
+            }
+            else if(msg.Key == 2)
+            {
+                if(client.Player == null) return;
+                using var ctx = DbFactory.CreateDbContext();
+
+                var transform = new PlayerTransformData();
+                transform.Deserialize(msg.Value);
+
+                var player = ctx.Players.Find(client.Player.Id);
+                if(player == null) return;
+                player.PositionX = transform.PositionX;
+                player.PositionY = transform.PositionY;
+                player.PositionZ = transform.PositionZ;
+                player.RotationX = transform.RotationX;
+                player.RotationY = transform.RotationY;
+                ctx.SaveChanges();
+
+                client.Player = player;
+
+                Console.WriteLine($"{player.Username} > P: {player.PositionX:N2} {player.PositionY:N2} {player.PositionZ:N2} R: {player.RotationX:N2} {player.RotationY:N2}");
             }
         };
     }
@@ -130,7 +152,7 @@ public class Server
         while (true)
         {
             string input = Console.ReadLine() ?? "";
-            if(input.StartsWith("/"))
+            if(input.StartsWith('/'))
             {
                 if (input == "/quit") break;
             }
@@ -179,20 +201,7 @@ public class Server
         {
             var packet = player.Stream.HandlePacket();
             if (packet is not KeyValuePair<byte, byte[]> p) break;
-            // byte[]? prefix = readExact(player.Stream, 4);
-            // if (prefix == null) break;
-            // byte[]? payload = readExact(player.Stream, BitConverter.ToInt32(prefix, 0));
-            // if (payload == null) break;
             OnClientMessage?.Invoke(player, p);
-            // try
-            // {
-                
-            // }
-            // catch (Exception ex)
-            // {
-            //     Console.WriteLine($"Client error: {ex.Message}");
-            // }
-            
         }
         
         Console.WriteLine("Client disconnected");

@@ -1,4 +1,5 @@
 using System;
+using Microsoft.Xna.Framework;
 using ModForge.Client.GUI;
 using ModForge.Client.World;
 using ModForge.Core;
@@ -8,7 +9,7 @@ namespace ModForge.Client.Scenes;
 
 public class GameScene(ModForge modForge) : Scene(modForge)
 {
-    public Player Player { get; private set; }
+    public Player.Player Player { get; private set; }
     public PlayerHUD PlayerHUD { get; private set; }
 
     public InputManager InputManager { get; private set; } = new InputManager(modForge);
@@ -17,7 +18,8 @@ public class GameScene(ModForge modForge) : Scene(modForge)
     {
         base.Initialize();
 
-        Player = new Player(this);
+        Player = new Player.Player(this);
+        Player.Position = new Vector3(0, 1, 0);
         PlayerHUD = new PlayerHUD(this);
         PlayerHUD.DrawOrder = 2;
         Game.Components.Add(InputManager);

@@ -67,4 +67,53 @@ public class InputManager : GameComponent
 
         return false;
     }
+
+    public bool IsJustPressed(string action)
+    {
+        if (!Bindings.TryGetValue(action, out var binding)) return false;
+
+        if(binding is Keys key) return currentKeyboard.IsKeyDown(key) && previousKeyboard.IsKeyUp(key);
+        else if (binding is MouseButton btn) return isMouseDown(btn) && !wasMouseDown(btn);
+
+        // if (binding.Key.HasValue)
+        //     return currentKeyboard.IsKeyDown(binding.Key.Value)
+        //         && previousKeyboard.IsKeyUp(binding.Key.Value);
+
+        // if (binding.MouseButton.HasValue)
+        //     return isMouseDown(binding.MouseButton.Value)
+        //         && !wasMouseDown(binding.MouseButton.Value);
+
+        return false;
+    }
+
+    public bool IsJustReleased(string action)
+    {
+        if (!Bindings.TryGetValue(action, out var binding)) return false;
+
+        if (binding.Key.HasValue)
+            return currentKeyboard.IsKeyUp(binding.Key.Value)
+                && previousKeyboard.IsKeyDown(binding.Key.Value);
+
+        if (binding.MouseButton.HasValue)
+            return !isMouseDown(binding.MouseButton.Value)
+                && wasMouseDown(binding.MouseButton.Value);
+
+        return false;
+    }
+
+    bool isMouseDown(MouseButton button) => button switch
+    {
+        MouseButton.Left => currentMouse.LeftButton == ButtonState.Pressed,
+        MouseButton.Right => currentMouse.RightButton == ButtonState.Pressed,
+        MouseButton.Middle => currentMouse.MiddleButton == ButtonState.Pressed,
+        _ => false
+    };
+
+    bool wasMouseDown(MouseButton button) => button switch
+    {
+        MouseButton.Left => previousMouse.LeftButton == ButtonState.Pressed,
+        MouseButton.Right => previousMouse.RightButton == ButtonState.Pressed,
+        MouseButton.Middle => previousMouse.MiddleButton == ButtonState.Pressed,
+        _ => false
+    };
 }

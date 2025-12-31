@@ -112,4 +112,19 @@ public class OctreeNode
         }
     }
 
+    public void Query(BoundingBox area, List<Block> result)
+    {
+        if (!Bounds.Intersects(area))
+            return;
+
+        if (IsLeaf)
+        {
+            result.AddRange(Blocks);
+        }
+        else
+        {
+            foreach (var child in Children)
+                child.Query(area, result);
+        }
+    }
 }
