@@ -26,10 +26,10 @@ public class GameScene(ModForge modForge) : Scene(modForge)
         Add(Player);
         Game.Components.Add(PlayerHUD);
 
-        Client.OnServerMessage += msg =>
+        Client.PacketReceived += (sender, packet) =>
         {
-            if(msg.Key == 0) Console.WriteLine($"[Server] {System.Text.Encoding.UTF8.GetString(msg.Value)}");
-            else if(msg.Key == 1) Add(new Chunk(this, msg.Value));
+            if(packet.Code == 0) Console.WriteLine($"[Server] {System.Text.Encoding.UTF8.GetString(packet.Data)}");
+            else if(packet.Code == 1) Add(new Chunk(this, packet.Data));
         };
 
         var chunkRange = 1;

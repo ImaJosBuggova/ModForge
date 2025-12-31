@@ -4,12 +4,14 @@ using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 using ModForge.Core;
+using ModForge.Core.Network;
 
 namespace ModForge.Client;
 
 public static class Client
 {
-    public static event Action<KeyValuePair<byte, byte[]>> OnServerMessage;
+    //public static event Action<KeyValuePair<byte, byte[]>> OnServerMessage;
+    public static event EventHandler<NetworkPacket> PacketReceived;
     public static NetworkStream Stream { get; private set; }
     
     static readonly TcpClient client = new ();
@@ -36,8 +38,8 @@ public static class Client
             while (client.Connected)
             {
                 var packet = Stream.HandlePacket();
-                if (packet is not KeyValuePair<byte, byte[]> p) break;
-                OnServerMessage?.Invoke(p);
+                if (packet is not NetworkPacket p) break;
+                PacketReceived?.Invoke(null, p);
             }
         }
         catch (Exception ex)

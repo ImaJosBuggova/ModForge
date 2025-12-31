@@ -35,7 +35,7 @@ public class PlayerNetworkSync(Player player) : GameObject(player)
         _lastPosition = Parent.Position;
         _lastRotation = Scene.Camera.Rotation;
 
-        Client.Stream.SendPacket(new KeyValuePair<byte, byte[]>(2, new PlayerTransformData
+        Client.Stream.SendPacket(new (2, new PlayerTransformData
         {
             PositionX = Parent.Position.X,
             PositionY = Parent.Position.Y,

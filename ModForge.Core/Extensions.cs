@@ -1,18 +1,19 @@
 using System.Net.Sockets;
+using ModForge.Core.Network;
 
 namespace ModForge.Core;
 
 public static class Extensions
 {
-    public static void SendPacket(this NetworkStream stream, KeyValuePair<byte, byte[]> packet)
+    public static void SendPacket(this NetworkStream stream, NetworkPacket packet)
     {
-        stream.WriteByte(packet.Key);
-        stream.Write(BitConverter.GetBytes((ushort)packet.Value.Length), 0, 2);
-        stream.Write(packet.Value, 0, packet.Value.Length);
+        stream.WriteByte(packet.Code);
+        stream.Write(BitConverter.GetBytes((ushort)packet.Data.Length), 0, 2);
+        stream.Write(packet.Data, 0, packet.Data.Length);
         //stream.Write(packet.Value);
     }
 
-    public static KeyValuePair<byte, byte[]>? HandlePacket(this NetworkStream stream)
+    public static NetworkPacket? HandlePacket(this NetworkStream stream)
     {
         byte[]? key = readExact(stream, 1);
         if (key == null) return null;
@@ -23,7 +24,7 @@ public static class Extensions
         byte[]? value = readExact(stream, BitConverter.ToUInt16(length));
         if (value == null) return null;
 
-        return new KeyValuePair<byte, byte[]>(key[0], value);
+        return new (key[0], value);
     }
 
     static byte[]? readExact(this NetworkStream stream, int count)
