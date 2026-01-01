@@ -26,7 +26,7 @@ public class GameScene(ModForge modForge) : Scene(modForge)
         Add(Player);
         Game.Components.Add(PlayerHUD);
 
-        Client.PacketReceived += (sender, packet) =>
+        Client.PacketReceived += (_, packet) =>
         {
             if(packet.Code == 0) Console.WriteLine($"[Server] {System.Text.Encoding.UTF8.GetString(packet.Data)}");
             else if(packet.Code == 1) Add(new Chunk(this, packet.Data));

@@ -11,8 +11,6 @@ public class ServerSettings : AppData
     public int Port { get; set; }
 }
 
-
-
 public static class Server
 {
     public static readonly ServerSettings Settings = AppData.Load<ServerSettings>("settings.json");

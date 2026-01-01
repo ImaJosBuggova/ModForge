@@ -99,7 +99,7 @@ public class Player(GameScene scene) : Object3D(scene)
                 }
             }
         }
-        catch(Exception ex)
+        catch(Exception)
         {
             // Ingored
         }
