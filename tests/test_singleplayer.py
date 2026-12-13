@@ -67,6 +67,7 @@ using ModForge.Client.Scenes;
 using ModForge.Client.GUI;
 using ModForge.Client.Items;
 using ModForge.Client.Player;
+using ModForge.Client.Rendering;
 using ModForge.Core;
 using ModForge.Core.Network;
 using Microsoft.Xna.Framework;
@@ -130,9 +131,15 @@ sealed class SceneCheck(ModForge.Client.ModForge game, GameScene scene, Singlepl
     private bool sentAccents;
     private bool sentWeather;
     private bool testedItem;
+    private bool testedHand;
+    private bool testedArrow;
     private bool inventorySwapRequested;
     private bool inventoryTested;
     private bool sleeperCreated;
+    private TcpClient combatTarget;
+    private int combatStep;
+    private int targetHealth = 20;
+    private readonly System.Diagnostics.Stopwatch combatClock = new();
     private bool inspectRequested;
     private bool sleeperReconnected;
     private int sleeperFrames;
@@ -221,21 +228,111 @@ sealed class SceneCheck(ModForge.Client.ModForge game, GameScene scene, Singlepl
                         throw new Exception("Hotbar item use failed");
                     testedItem = true;
                 }
+                if (testedItem && !testedHand && !scene.IsPaused)
+                {
+                    var hand = (FirstPersonHand)typeof(GameScene).GetField("hand", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(scene);
+                    var selected = typeof(PlayerHUD).GetField("selectedSlot", BindingFlags.NonPublic | BindingFlags.Instance);
+                    int oldSlot = (int)selected.GetValue(scene.PlayerHUD);
+                    var oldTargets = game.GraphicsDevice.GetRenderTargets();
+                    using var target = new RenderTarget2D(game.GraphicsDevice, 320, 240, false, SurfaceFormat.Color, DepthFormat.Depth24);
+                    int Pixels(int slot)
+                    {
+                        selected.SetValue(scene.PlayerHUD, slot);
+                        game.GraphicsDevice.SetRenderTarget(target);
+                        game.GraphicsDevice.Clear(Color.Black);
+                        hand.Draw(gameTime);
+                        var pixels = new Color[320 * 240];
+                        target.GetData(pixels);
+                        return pixels.Count(pixel => pixel.R > 0 || pixel.G > 0 || pixel.B > 0);
+                    }
+                    int empty = Array.FindIndex(scene.Inventory.Own.Slots, 0, 10, item => item == null);
+                    int sword = Array.FindIndex(scene.Inventory.Own.Slots, 0, 10, item => item?.ItemId == "base:sword");
+                    int bow = Array.FindIndex(scene.Inventory.Own.Slots, 0, 10, item => item?.ItemId == "base:bow");
+                    if (empty < 0 || sword < 0 || bow < 0) throw new Exception("Missing hand or weapon slots");
+                    int handPixels = Pixels(empty), swordPixels = Pixels(sword), bowPixels = Pixels(bow);
+                    game.GraphicsDevice.SetRenderTargets(oldTargets);
+                    selected.SetValue(scene.PlayerHUD, oldSlot);
+                    if (handPixels < 20 || swordPixels <= handPixels || bowPixels <= handPixels)
+                        throw new Exception($"First-person models not visible: {handPixels}, {swordPixels}, {bowPixels}");
+                    testedHand = true;
+                }
+                if (testedHand && !testedArrow && !scene.IsPaused)
+                {
+                    var arrows = (ArrowEffects)typeof(GameScene).GetField("arrowEffects", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(scene);
+                    var origin = scene.Camera.Position + new Vector3(0.5f, 0, -1);
+                    var shot = new ArrowShotData { ShooterId = 1, OriginX = origin.X, OriginY = origin.Y, OriginZ = origin.Z, DirectionZ = -1 };
+                    if (!arrows.Process(new NetworkPacket(CombatProtocol.ArrowEvent, shot.Serialize())))
+                        throw new Exception("Arrow event was not handled");
+                    arrows.Update(new GameTime(TimeSpan.FromSeconds(0.1), TimeSpan.FromSeconds(0.1)));
+                    var oldTargets = game.GraphicsDevice.GetRenderTargets();
+                    using var target = new RenderTarget2D(game.GraphicsDevice, 320, 240, false, SurfaceFormat.Color, DepthFormat.Depth24);
+                    game.GraphicsDevice.SetRenderTarget(target);
+                    game.GraphicsDevice.Clear(Color.Black);
+                    arrows.Draw(gameTime);
+                    var pixels = new Color[320 * 240];
+                    target.GetData(pixels);
+                    game.GraphicsDevice.SetRenderTargets(oldTargets);
+                    if (!pixels.Any(pixel => pixel.R > 0 || pixel.G > 0 || pixel.B > 0))
+                        throw new Exception("Arrow did not render");
+                    testedArrow = true;
+                }
                 if (messages.Any(message => message.Text.EndsWith("čćžšđ")) && !sentWeather)
                 {
                     Client.TrySend(new ModForge.Core.Network.NetworkPacket(ModForge.Core.Network.ChatProtocol.ClientMessage,
                         System.Text.Encoding.UTF8.GetBytes("/weather set rain")));
                     sentWeather = true;
                 }
-                if (testedItem && sentWeather && scene.Weather.HasWeather && scene.Weather.Type == "rain" && ++readyFrames >= 5)
+                if (testedItem && testedHand && testedArrow && sentWeather && scene.Weather.HasWeather && scene.Weather.Type == "rain" && ++readyFrames >= 5)
                 {
                     if (!sleeperCreated)
                     {
                         if (!scene.SleepingPlayers.Process(new NetworkPacket(SleepingPlayerProtocol.State, new byte[8])) ||
                             !scene.SleepingPlayers.Process(new NetworkPacket(SleepingPlayerProtocol.Removal, new byte[1])))
                             throw new Exception("Malformed sleeping packets not handled");
-                        CreatePlayer().Close();
-                        sleeperCreated = true;
+                        if (combatTarget == null) combatTarget = CreatePlayer();
+                        var remotePlayers = (Dictionary<int, RemotePlayer>)typeof(GameScene)
+                            .GetField("players", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(scene);
+                        if (remotePlayers.Count == 0) return;
+                        while (combatTarget.GetStream().DataAvailable)
+                        {
+                            var packet = combatTarget.GetStream().HandlePacket();
+                            if (packet?.Code == 4) targetHealth = BitConverter.ToInt32(packet.Data, 0);
+                        }
+                        var selectedSlot = typeof(PlayerHUD).GetField("selectedSlot", BindingFlags.NonPublic | BindingFlags.Instance);
+                        var combat = typeof(GameScene).GetMethod("HandleCombatInput", BindingFlags.NonPublic | BindingFlags.Instance);
+                        if (combatStep == 0)
+                        {
+                            int empty = Array.FindIndex(scene.Inventory.Own.Slots, 0, 10, item => item == null);
+                            selectedSlot.SetValue(scene.PlayerHUD, empty);
+                            combat.Invoke(scene, new object[] { true, false });
+                            combatClock.Restart();
+                            combatStep = 1;
+                        }
+                        else if (combatStep == 1 && targetHealth == 16 && combatClock.Elapsed.TotalSeconds >= 0.6)
+                        {
+                            combat.Invoke(scene, new object[] { false, true });
+                            combatClock.Restart();
+                            combatStep = 2;
+                        }
+                        else if (combatStep == 2 && targetHealth == 20 && combatClock.Elapsed.TotalSeconds >= 0.6)
+                        {
+                            selectedSlot.SetValue(scene.PlayerHUD, Array.FindIndex(scene.Inventory.Own.Slots, 0, 10, item => item?.ItemId == "base:sword"));
+                            combat.Invoke(scene, new object[] { true, false });
+                            combatClock.Restart();
+                            combatStep = 3;
+                        }
+                        else if (combatStep == 3 && targetHealth == 13 && combatClock.Elapsed.TotalSeconds >= 0.6)
+                        {
+                            selectedSlot.SetValue(scene.PlayerHUD, Array.FindIndex(scene.Inventory.Own.Slots, 0, 10, item => item?.ItemId == "base:bow"));
+                            combat.Invoke(scene, new object[] { true, false });
+                            combatClock.Restart();
+                            combatStep = 4;
+                        }
+                        else if (combatStep == 4 && targetHealth == 7)
+                        {
+                            combatTarget.Close();
+                            sleeperCreated = true;
+                        }
                         return;
                     }
                     var sleepers = (Dictionary<int, RemotePlayer>)typeof(SleepingPlayerManager)

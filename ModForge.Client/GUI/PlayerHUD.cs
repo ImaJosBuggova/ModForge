@@ -20,6 +20,7 @@ public class PlayerHUD(GameScene scene) : DrawableGameComponent(scene.Game)
     private int selectedSlot;
     private MouseState previousMouse;
     private bool respawnRequested;
+    public int SelectedSlot => selectedSlot;
     public ItemDefinition SelectedItem => scene.Inventory.ItemAt(selectedSlot);
 
     protected override void LoadContent()

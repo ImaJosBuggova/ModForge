@@ -24,7 +24,12 @@ also builds the local server; published clients include it in `LocalServer`.
 
 ## Items
 
-The Base client plugin supplies a survey tool, world clock, and position signal.
+The Base client plugin supplies a survey tool, world clock, position signal,
+sword, bow and arrows. New inventories include a sword, bow and 20 arrows;
+operators can use `/give base:sword`, `/give base:bow` and `/give base:arrow 20`
+in existing worlds. Left-click attacks or fires the selected bow. Right-click
+with an empty slot heals a nearby player. Bow hits are server-validated and
+instantaneous; the moving arrow is a visual effect, not a ballistic projectile.
 Select a hotbar slot with the number keys or mouse wheel, then use the bound
 Use action (right mouse by default). The survey tool reports the targeted block;
 the clock reports the server-synchronized world time; the signal sends the

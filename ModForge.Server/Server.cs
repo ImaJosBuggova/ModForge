@@ -123,6 +123,8 @@ public static class Server
             {
                 Players.TryRemove(player, out _);
                 PlayerDisconnected?.Invoke(player);
+                if (player.Player != null)
+                    ServerCommands.Broadcast($"{player.Player.Username} left the game");
             }
             player.Client.Close();
         }

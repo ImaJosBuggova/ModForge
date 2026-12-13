@@ -21,6 +21,8 @@ public class GameScene(ModForge modForge) : Scene(modForge)
     public InventoryController Inventory { get; private set; }
     public SleepingPlayerManager SleepingPlayers { get; private set; }
     private SkyRenderer skyRenderer;
+    private FirstPersonHand hand;
+    private ArrowEffects arrowEffects;
     public WorldTimeTracker WorldTime { get; } = new();
     public WeatherTracker Weather { get; } = new();
     public WeatherRenderer WeatherRenderer { get; private set; }
@@ -44,7 +46,7 @@ public class GameScene(ModForge modForge) : Scene(modForge)
         Inventory = new InventoryController(this);
         Add(Inventory);
         SleepingPlayers = new SleepingPlayerManager(this) { RequestInspect = Inventory.RequestInspect };
-        PlayerHUD = new PlayerHUD(this) { DrawOrder = 2 };
+        PlayerHUD = new PlayerHUD(this) { DrawOrder = 3, UpdateOrder = -5 };
         InputManager.UpdateOrder = -20;
         Game.Components.Add(InputManager);
         Add(Player);
@@ -52,6 +54,10 @@ public class GameScene(ModForge modForge) : Scene(modForge)
         WeatherRenderer = new WeatherRenderer(this, Camera, Weather);
         ModLoader.RegisterWeatherEffects(WeatherRenderer);
         Add(WeatherRenderer);
+        hand = new FirstPersonHand(this) { DrawOrder = 2 };
+        Game.Components.Add(hand);
+        arrowEffects = new ArrowEffects(this) { DrawOrder = 1 };
+        Game.Components.Add(arrowEffects);
         Chat = new GameChat(this);
         Game.Components.Add(Chat);
         gameMenu = new GameMenu(this, true);
@@ -68,6 +74,7 @@ public class GameScene(ModForge modForge) : Scene(modForge)
         {
             if (WorldTime.Process(packet)) continue;
             if (Weather.Process(packet)) continue;
+            if (arrowEffects.Process(packet)) continue;
             if (Inventory.Process(packet) || SleepingPlayers.Process(packet)) continue;
             if (packet.Code == ChatProtocol.ServerMessage)
                 Chat.AddMessage(System.Text.Encoding.UTF8.GetString(packet.Data));
@@ -131,29 +138,64 @@ public class GameScene(ModForge modForge) : Scene(modForge)
         SleepingPlayers.Update();
         if (!HasInitialState || Player.IsDead) return;
         UpdateChunks();
-        if (!IsPaused && InputManager.IsJustPressed("Hit"))
+        if (!IsPaused && Game.IsActive && Inventory.Own != null)
+            HandleCombatInput(InputManager.IsJustPressed("Hit"), InputManager.IsJustPressed("Use"));
+    }
+
+    internal void HandleCombatInput(bool hit, bool use)
+    {
+        if (Inventory.Own != null)
         {
-            var ray = new Ray(Camera.Position, Camera.Forward);
-            float limit = global::ModForge.Client.Player.Player.MaxBlockSelectDistance;
-            foreach (var chunk in chunks.Values)
-                if (chunk.Octree.Raycast(ray, limit, out _, out float distance))
-                    limit = distance;
-            RemotePlayer target = null;
-            foreach (var remote in players.Values)
+            int slot = PlayerHUD.SelectedSlot;
+            var held = Inventory.Own.Slots[slot];
+            if (hit)
             {
-                float? distance = ray.Intersects(remote.Bounds);
-                if (distance.HasValue && distance.Value < limit)
+                hand.Swing();
+                bool bow = held?.ItemId == CombatProtocol.Bow;
+                if (bow && !Inventory.Own.Slots.Any(item => item?.ItemId == CombatProtocol.Arrow))
+                    Chat.AddMessage("No arrows.");
+                else
                 {
-                    limit = distance.Value;
-                    target = remote;
+                    var target = TargetPlayer(bow ? CombatProtocol.BowRange : CombatProtocol.MeleeRange);
+                    if (target != null || bow)
+                    {
+                        PlayerNetworkSync.SendTransform(Player.Position, Camera.Rotation);
+                        Client.TrySend(new(CombatProtocol.RequestCode, CombatProtocol.Request(
+                            bow ? CombatProtocol.Shoot : CombatProtocol.Melee, (byte)slot, target?.Id ?? 0)));
+                    }
                 }
             }
-            if (target != null)
+            else if (held == null && use)
             {
-                PlayerNetworkSync.SendTransform(Player.Position, Camera.Rotation);
-                Client.TrySend(new(3, new PlayerIdData { Id = target.Id }.Serialize()));
+                var target = TargetPlayer(CombatProtocol.MeleeRange);
+                if (target != null)
+                {
+                    PlayerNetworkSync.SendTransform(Player.Position, Camera.Rotation);
+                    Client.TrySend(new(CombatProtocol.RequestCode, CombatProtocol.Request(CombatProtocol.Heal, (byte)slot, target.Id)));
+                }
             }
         }
+    }
+
+    internal bool TryGetRemotePlayer(int id, out RemotePlayer player) => players.TryGetValue(id, out player);
+
+    private RemotePlayer TargetPlayer(float range)
+    {
+        var ray = new Ray(Camera.Position, Camera.Forward);
+        float limit = range;
+        foreach (var chunk in chunks.Values)
+            if (chunk.Octree.Raycast(ray, limit, out _, out float distance)) limit = distance;
+        RemotePlayer target = null;
+        foreach (var remote in players.Values)
+        {
+            float? distance = ray.Intersects(remote.Bounds);
+            if (distance.HasValue && distance.Value < limit)
+            {
+                limit = distance.Value;
+                target = remote;
+            }
+        }
+        return target;
     }
 
     public override void Draw(GameTime gameTime)

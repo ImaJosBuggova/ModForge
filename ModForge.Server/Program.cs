@@ -1,5 +1,6 @@
 ﻿using System.Text;
 using System.Net;
+using System.Buffers.Binary;
 using ModForge.Core;
 using ModForge.Core.Network;
 using ModForge.Server;
@@ -137,6 +138,8 @@ Server.PacketReceived += (sender, packet) =>
     }
     else if (packet.Code == 3 && packet.Data.Length == sizeof(int))
         replication.Attack(client, packet.AsType<PlayerIdData>().Id);
+    else if (packet.Code == CombatProtocol.RequestCode && packet.Data.Length == 6)
+        replication.Combat(client, packet.Data[0], packet.Data[1], BinaryPrimitives.ReadInt32LittleEndian(packet.Data.AsSpan(2)), inventory);
     else if (packet.Code == 4 && packet.Data.Length == 0)
         replication.Land(client);
     else if (packet.Code == 5 && packet.Data.Length == 0)

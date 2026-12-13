@@ -10,7 +10,11 @@ namespace ModForge.Server;
 
 public sealed class InventoryService(DbFactory dbFactory, WorldGeometry geometry)
 {
-    private static readonly string[] StarterItems = ["base:survey", "base:clock", "base:signal"];
+    private static readonly InventorySlot[] StarterItems =
+    [
+        new("base:survey", 1), new("base:clock", 1), new("base:signal", 1),
+        new(CombatProtocol.Sword, 1), new(CombatProtocol.Bow, 1), new(CombatProtocol.Arrow, 20)
+    ];
 
     public void SendInitial(NetworkPlayer player)
     {
@@ -88,6 +92,25 @@ public sealed class InventoryService(DbFactory dbFactory, WorldGeometry geometry
             var online = Server.Players.Keys.FirstOrDefault(player => player.Player?.Id == playerId && player.Connected);
             if (online != null) Send(online, Load(playerId, false));
             return true;
+        }
+    }
+
+    public InventorySlot? GetSlot(NetworkPlayer player, int slot)
+    {
+        if (player.Player == null || slot < 0 || slot >= InventoryProtocol.SlotCount) return null;
+        lock (Server.SyncRoot) return Load(player.Player.Id, false).Slots[slot];
+    }
+
+    public bool ConsumeOne(NetworkPlayer player, string itemId)
+    {
+        if (player.Player == null) return false;
+        lock (Server.SyncRoot)
+        {
+            var slots = Load(player.Player.Id, false).Slots;
+            int index = Array.FindIndex(slots, slot => slot?.ItemId == itemId);
+            if (index < 0) return false;
+            var item = slots[index]!;
+            return SetSlot(player.Player.Id, index, item.Count == 1 ? null : item with { Count = item.Count - 1 });
         }
     }
 
@@ -176,7 +199,7 @@ public sealed class InventoryService(DbFactory dbFactory, WorldGeometry geometry
         Add(marker, "@player", playerId);
         if (marker.ExecuteNonQuery() != 1) return;
         for (int index = 0; index < StarterItems.Length; index++)
-            InsertSlot(connection, transaction, playerId, index, new InventorySlot(StarterItems[index], 1));
+            InsertSlot(connection, transaction, playerId, index, StarterItems[index]);
     }
 
     private static InventorySlot?[] ReadSlots(DbConnection connection, DbTransaction transaction, int playerId)

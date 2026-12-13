@@ -180,7 +180,7 @@ using ModForge.Core.Network;
 using Microsoft.Xna.Framework;
 ModLoader.LoadMods(args[0]);
 var registry = ModLoader.CreateItemRegistry();
-foreach (var id in new[] { "base:survey", "base:clock", "base:signal", "example:custom", "example:auto" })
+foreach (var id in new[] { "base:survey", "base:clock", "base:signal", "base:sword", "base:bow", "base:arrow", "example:custom", "example:auto" })
     if (!registry.TryGet(id, out _)) throw new Exception("Missing " + id);
 var item = registry.Items.Single(item => item.Id == "example:custom");
 item.Use(null);
@@ -190,7 +190,7 @@ if (registry.Items.Single(candidate => candidate.Id == "example:auto").GetType()
     throw new Exception("Duplicate item ordering is not deterministic");
 try { registry.Register(item); throw new Exception("Duplicate ID accepted"); }
 catch (ArgumentException) { }
-if (registry.Items.Count != 5) throw new Exception("Unexpected item count");
+if (registry.Items.Count != 8) throw new Exception("Unexpected item count");
 var repeated = ModLoader.CreateItemRegistry();
 if (!registry.Items.Select(candidate => candidate.Id).SequenceEqual(repeated.Items.Select(candidate => candidate.Id)))
     throw new Exception("Item ordering changed between discovery runs");

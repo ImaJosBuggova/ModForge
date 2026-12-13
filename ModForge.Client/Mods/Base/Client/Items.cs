@@ -46,3 +46,30 @@ public sealed class Signal : ItemDefinition
         if (!ItemActions.SendChat(message)) scene.Chat.AddMessage("Could not send position signal.");
     }
 }
+
+public sealed class Sword : ItemDefinition
+{
+    public override string Id => "base:sword";
+    public override string Name => "Sword";
+    public override string Icon => "S";
+    public override Color Color => new(105, 117, 128);
+    public override void Use(GameScene scene) { }
+}
+
+public sealed class Bow : ItemDefinition
+{
+    public override string Id => "base:bow";
+    public override string Name => "Bow";
+    public override string Icon => "B";
+    public override Color Color => new(131, 92, 54);
+    public override void Use(GameScene scene) { }
+}
+
+public sealed class Arrow : ItemDefinition
+{
+    public override string Id => "base:arrow";
+    public override string Name => "Arrow";
+    public override string Icon => "A";
+    public override Color Color => new(122, 113, 90);
+    public override void Use(GameScene scene) { }
+}

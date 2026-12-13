@@ -12,6 +12,9 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
     private const float AttackRange = 5f;
     private const int AttackDamage = 4;
     private static readonly TimeSpan AttackCooldown = TimeSpan.FromSeconds(0.5);
+    private const int SwordDamage = 7;
+    private const int ArrowDamage = 6;
+    private const int HealAmount = 4;
 
     public void Login(NetworkPlayer connection, string username)
     {
@@ -129,6 +132,66 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
         if (!geometry.CanHit(eye, direction, Position(b), AttackRange)) return;
         attacker.LastAttackUtc = DateTime.UtcNow;
         Damage(target, AttackDamage);
+    }
+
+    public void Combat(NetworkPlayer attacker, byte action, int slot, int targetId, InventoryService inventory)
+    {
+        if (attacker.Player == null || !attacker.HasTransform || attacker.AwaitingCorrection ||
+            attacker.Stats.Get<int>("Health").Value <= 0 || slot < 0 || slot >= 10 || targetId < 0 ||
+            DateTime.UtcNow - attacker.LastAttackUtc < AttackCooldown) return;
+        if (action != CombatProtocol.Melee && action != CombatProtocol.Shoot && action != CombatProtocol.Heal) return;
+        var held = inventory.GetSlot(attacker, slot);
+        if (action == CombatProtocol.Shoot && held?.ItemId != CombatProtocol.Bow) return;
+        if (action == CombatProtocol.Heal && held != null) return;
+
+        var target = Server.Players.Keys.FirstOrDefault(player => player.Id == targetId && player != attacker &&
+            player.Connected && player.HasTransform && player.Stats.Get<int>("Health").Value > 0);
+        bool hit = target != null && attacker.VisiblePlayers.Contains(targetId) && CanTarget(attacker, target,
+            action == CombatProtocol.Shoot ? CombatProtocol.BowRange : CombatProtocol.MeleeRange);
+        if (action != CombatProtocol.Shoot && !hit) return;
+        if (action == CombatProtocol.Shoot && !inventory.ConsumeOne(attacker, CombatProtocol.Arrow)) return;
+        attacker.LastAttackUtc = DateTime.UtcNow;
+        if (action == CombatProtocol.Shoot) BroadcastArrow(attacker, hit ? target!.Id : 0);
+        if (!hit) return;
+        if (action == CombatProtocol.Heal)
+        {
+            var health = target!.Stats.Get<int>("Health");
+            int previous = health.Value;
+            health.Value = Math.Min(target.Stats.Get<int>("MaxHealth").Value, health.Value + HealAmount);
+            SaveTransform(target);
+            SendHealth(target);
+            string message = health.Value == previous ? $"{target.Player!.Username} already has full health." :
+                $"Healed {target.Player!.Username} for {health.Value - previous} health.";
+            Send(attacker, new(ChatProtocol.ServerMessage, Encoding.UTF8.GetBytes(message)));
+        }
+        else Damage(target!, action == CombatProtocol.Shoot ? ArrowDamage :
+            held?.ItemId == CombatProtocol.Sword ? SwordDamage : AttackDamage);
+    }
+
+    private static void BroadcastArrow(NetworkPlayer attacker, int targetId)
+    {
+        var transform = attacker.Transform;
+        var direction = new Vector3(-MathF.Sin(transform.RotationY) * MathF.Cos(transform.RotationX),
+            MathF.Sin(transform.RotationX), -MathF.Cos(transform.RotationY) * MathF.Cos(transform.RotationX));
+        var shot = new ArrowShotData
+        {
+            ShooterId = attacker.Id, TargetId = targetId,
+            OriginX = transform.PositionX, OriginY = transform.PositionY + 1.8f, OriginZ = transform.PositionZ,
+            DirectionX = direction.X, DirectionY = direction.Y, DirectionZ = direction.Z
+        };
+        var packet = new NetworkPacket(CombatProtocol.ArrowEvent, shot.Serialize());
+        foreach (var observer in Server.Players.Keys.Where(player => player.Player != null && player.Connected &&
+                     (player == attacker || player.VisiblePlayers.Contains(attacker.Id))))
+            Send(observer, packet);
+    }
+
+    private bool CanTarget(NetworkPlayer attacker, NetworkPlayer target, float range)
+    {
+        var transform = attacker.Transform;
+        var eye = Position(transform) + new Vector3(0, 1.8f, 0);
+        var direction = new Vector3(-MathF.Sin(transform.RotationY) * MathF.Cos(transform.RotationX),
+            MathF.Sin(transform.RotationX), -MathF.Cos(transform.RotationY) * MathF.Cos(transform.RotationX));
+        return geometry.CanHit(eye, direction, Position(target.Transform), range);
     }
 
     public void Respawn(NetworkPlayer connection)

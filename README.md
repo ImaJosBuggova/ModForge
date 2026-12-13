@@ -94,7 +94,8 @@ ga javnom internetu.
   igrača i HUD sa zdravljem, nišanom i hotbarom.
 - WASD pomiče igrača, lijevi Shift služi za trčanje, miš mijenja smjer pogleda,
   Space služi za skok, a lijevi klik napada igrača pod nišanom. Brojke 1–0 i
-  kotačić odabiru slot hotbara.
+  kotačić odabiru slot hotbara. Prazna ruka, mač i luk prikazuju se u prvom licu.
+  Desni klik praznom rukom liječi igrača pod nišanom za 4 healtha, do maksimuma.
   Implementirane su gravitacija i osnovni sudari s blokovima. Neki dodatni
   unosi definirani su u `InputManager`, ali još nemaju potpunu funkcionalnost.
 - Escape otvara izbornik u igri. Postavke su dostupne i u glavnom izborniku:
@@ -123,7 +124,12 @@ ga javnom internetu.
   `/weather get`, `/weather set rain` i `/weather set clear`. Odabrano vrijeme
   sprema se uz svijet i ostaje dok se ne promijeni; kiša zasad prolazi kroz
   skloništa.
-- Base mod dodaje alat za pregled blokova, sat i signal za slanje pozicije.
+- Base mod dodaje alat za pregled blokova, sat, signal za slanje pozicije, mač,
+  luk i strijele. Lijevi klik mačem nanosi 7 štete, praznom rukom 4, a lukom 6.
+  Luk troši jednu strijelu po hicu i ima doseg 25 blokova; pogodak se provjerava
+  trenutačno na serveru, dok je let strijele vizualni prikaz. Novi igrači dobivaju
+  opremu pri stvaranju inventara; u postojećem svijetu operator je može dodati
+  naredbama `/give base:sword`, `/give base:bow` i `/give base:arrow 20`.
   Odaberi ih brojkama ili kotačićem i upotrijebi desnim klikom. Tab otvara
   inventar od 30 slotova; klikom na dva slota itemi se premještaju ili
   zamjenjuju. Sadržaj čuva server. Operator može dodati item naredbom
@@ -146,8 +152,8 @@ ga javnom internetu.
   provjerava pogled i prepreke. Povratkom igrača uspavani lik nestaje.
   Pozicije aktivnih igrača se na klijentu interpoliraju;
   modeli imaju tijelo, glavu, udove i jednostavnu animaciju kretanja.
-- Svaki igrač započinje s 20 healtha. Napad nanosi 4 štete na udaljenosti do
-  5 blokova, uz razmak između napada od 0,5 sekundi. Server provjerava da pogled
+- Svaki igrač započinje s 20 healtha. Udarci i liječenje imaju doseg do 5 blokova
+  i razmak od 0,5 sekundi između radnji. Server provjerava da pogled
   pogađa cilj i da ga ne zaklanja blok. Pad nanosi jedan bod štete za svaki
   cijeli blok iznad 3 bloka. Kod 0 healtha prikazuje se zaslon smrti s gumbom
   **Respawn**; igrač se vraća na `(0, 1, 0)` s punim healthom. Health se sprema
@@ -238,6 +244,7 @@ zapisuju se little-endian; oba kraja trenutačno moraju koristiti isti format.
 | Klijent → server | 8 | Chat poruka ili naredba kao UTF-8 bajtovi, najviše 512 bajtova |
 | Klijent → server | 10 | Zamjena dvaju slotova vlastitog inventara |
 | Klijent → server | 11 | ID uspavanog igrača za pregled inventara |
+| Klijent → server | 14 | Borbena radnja, odabrani slot i ID cilja |
 | Server → klijent | 0 | Tekstualna poruka kao UTF-8 bajtovi |
 | Server → klijent | 1 | `ChunkData`: vrste blokova, koordinate, veličina i blokovi |
 | Server → klijent | 2 | `PlayerStateData`: ID veze, korisničko ime i transformacija vidljivog igrača |
@@ -250,6 +257,7 @@ zapisuju se little-endian; oba kraja trenutačno moraju koristiti isti format.
 | Server → klijent | 10 | `InventoryState`: vlasnik, način pristupa i sadržaj slotova |
 | Server → klijent | 12 | `SleepingPlayerData`: ID, ime i položaj uspavanog igrača |
 | Server → klijent | 13 | `SleepingPlayerIdData`: uklanjanje uspavanog igrača iz prikaza |
+| Server → klijent | 14 | `ArrowShotData`: potvrđeni hitac za prikaz strijele |
 
 Pitch i yaw izraženi su u radijanima. Zahtjevi za chunkove obrađuju se relativno
 prema serverovoj poziciji igrača i trenutačni je raspon jedan chunk u svakom
