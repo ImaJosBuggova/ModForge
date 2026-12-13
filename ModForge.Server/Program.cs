@@ -70,9 +70,9 @@ Server.PacketReceived += (sender, packet) =>
         int realX = request.X;
         int realY = request.Y;
         int realZ = request.Z;
-        if(Math.Abs((double)realX - center.X) > WorldSettings.ChunkRange ||
-           Math.Abs((double)realY - center.Y) > WorldSettings.ChunkRange ||
-           Math.Abs((double)realZ - center.Z) > WorldSettings.ChunkRange) return;
+          if(Math.Abs((double)realX - center.X) > WorldSettings.MaxRenderDistance ||
+              Math.Abs((double)realY - center.Y) > WorldSettings.VerticalChunkRange ||
+              Math.Abs((double)realZ - center.Z) > WorldSettings.MaxRenderDistance) return;
         var chunk = ctx.Chunks.FirstOrDefault(x => x.X == realX && x.Y == realY && x.Z == realZ);
         if(chunk == null)
         {

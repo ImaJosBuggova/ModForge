@@ -1,9 +1,18 @@
+using System;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using ModForge.Client.Rendering;
 using ModForge.Client.Scenes;
 
 namespace ModForge.Client.Blocks;
+
+[AttributeUsage(AttributeTargets.Class, Inherited = false)]
+public sealed class ChunkBatchedAttribute : Attribute;
+
+public interface IChunkBatchedBlock
+{
+    Texture2D GetChunkTexture();
+}
 
 public abstract class Block : Object3D
 {

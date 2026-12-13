@@ -68,6 +68,8 @@ using ModForge.Client.GUI;
 using ModForge.Client.Items;
 using ModForge.Client.Player;
 using ModForge.Client.Rendering;
+using ModForge.Client.Blocks;
+using ModForge.Client.World;
 using ModForge.Core;
 using ModForge.Core.Network;
 using Microsoft.Xna.Framework;
@@ -135,6 +137,8 @@ sealed class SceneCheck(ModForge.Client.ModForge game, GameScene scene, Singlepl
     private bool testedArrow;
     private bool inventorySwapRequested;
     private bool inventoryTested;
+    private int distanceStage;
+    private bool testedChunkMesh;
     private bool sleeperCreated;
     private TcpClient combatTarget;
     private int combatStep;
@@ -146,9 +150,79 @@ sealed class SceneCheck(ModForge.Client.ModForge game, GameScene scene, Singlepl
     private TcpClient returningPlayer;
     public override void Update(GameTime gameTime)
     {
-        if (deadline.Elapsed.TotalSeconds > 40) throw new Exception("Game scene did not become ready");
+        if (deadline.Elapsed.TotalSeconds > 40) throw new Exception($"Game scene timed out: combat={combatStep}, health={targetHealth}, sleeper={sleeperCreated}, inspect={inspectRequested}");
         if (scene.HasInitialState && scene.WorldTime.HasTime && scene.IsChunkReady(scene.Player.Position))
         {
+            if (distanceStage < 5)
+            {
+                var radius = (int)typeof(GameScene).GetField("currentRenderDistance", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(scene);
+                var pending = (Dictionary<(int, int, int), double>)typeof(GameScene).GetField("inFlightChunks", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(scene);
+                if (pending.Count > 8) throw new Exception("Too many concurrent chunk requests");
+                var position = scene.Player.Position;
+                var distant = new Vector3(((float)Math.Floor(position.X / 16) + 3) * 16 + 8,
+                    ((float)Math.Floor(position.Y / 16) + 1) * 16 + 8,
+                    (float)Math.Floor(position.Z / 16) * 16 + 8);
+                if (distanceStage == 0)
+                {
+                    GameSettings.Current.RenderDistance = 3;
+                    distanceStage = 1;
+                }
+                else if (distanceStage == 1 && radius == 3 && scene.IsChunkReady(distant))
+                {
+                    GameSettings.Current.RenderDistance = 2;
+                    distanceStage = 2;
+                }
+                else if (distanceStage == 2 && radius == 2 && !scene.IsChunkReady(distant))
+                {
+                    GameSettings.Current.RenderDistance = 20;
+                    distanceStage = 3;
+                }
+                else if (distanceStage == 3 && radius == 20)
+                {
+                    if (scene.Camera.FarPlane < 450) throw new Exception("Camera clips distant chunks");
+                    GameSettings.Current.RenderDistance = 2;
+                    distanceStage = 4;
+                }
+                else if (distanceStage == 4 && radius == 2) distanceStage = 5;
+                return;
+            }
+            if (!testedChunkMesh)
+            {
+                var meshField = typeof(Chunk).GetField("mesh", BindingFlags.NonPublic | BindingFlags.Instance);
+                var chunk = scene.OfType<Chunk>().FirstOrDefault(candidate => meshField.GetValue(candidate) != null);
+                if (chunk == null) return;
+                var block = chunk.OfType<Block>().First(candidate => candidate is IChunkBatchedBlock &&
+                    candidate.GetType().IsDefined(typeof(ChunkBatchedAttribute), false));
+                if (game.Components.Contains(block)) throw new Exception("Batched blocks must not be individual components");
+                var cameraPosition = scene.Camera.Position;
+                var cameraRotation = scene.Camera.Rotation;
+                var bounds = chunk.Octree.Bounds;
+                scene.Camera.Position = new Vector3((bounds.Min.X + bounds.Max.X) / 2, bounds.Min.Y + 8, bounds.Max.Z + 8);
+                scene.Camera.Rotation = new Quaternion(-0.45f, 0, 0, 0);
+                scene.ViewFrustum.Matrix = scene.Camera.View * scene.Camera.Projection;
+                var oldTargets = game.GraphicsDevice.GetRenderTargets();
+                using var target = new RenderTarget2D(game.GraphicsDevice, 320, 240, false, SurfaceFormat.Color, DepthFormat.Depth24);
+                game.GraphicsDevice.SetRenderTarget(target);
+                game.GraphicsDevice.Clear(Color.Black);
+                chunk.Draw(gameTime);
+                var pixels = new Color[320 * 240];
+                target.GetData(pixels);
+                if (!pixels.Any(pixel => pixel.R > 0 || pixel.G > 0 || pixel.B > 0))
+                    throw new Exception("Chunk mesh did not render");
+                scene.Camera.Rotation = new Quaternion(-0.45f, MathHelper.Pi, 0, 0);
+                scene.ViewFrustum.Matrix = scene.Camera.View * scene.Camera.Projection;
+                game.GraphicsDevice.Clear(Color.Black);
+                chunk.Draw(gameTime);
+                target.GetData(pixels);
+                if (pixels.Any(pixel => pixel.R > 0 || pixel.G > 0 || pixel.B > 0))
+                    throw new Exception("Off-screen chunk was not culled");
+                game.GraphicsDevice.SetRenderTargets(oldTargets);
+                scene.Camera.Position = cameraPosition;
+                scene.Camera.Rotation = cameraRotation;
+                scene.ViewFrustum.Matrix = scene.Camera.View * scene.Camera.Projection;
+                testedChunkMesh = true;
+                return;
+            }
             if (!inventoryTested)
             {
                 if (scene.Inventory.Own == null) return;
@@ -296,7 +370,11 @@ sealed class SceneCheck(ModForge.Client.ModForge game, GameScene scene, Singlepl
                         while (combatTarget.GetStream().DataAvailable)
                         {
                             var packet = combatTarget.GetStream().HandlePacket();
-                            if (packet?.Code == 4) targetHealth = BitConverter.ToInt32(packet.Data, 0);
+                            if (packet?.Code == 4)
+                            {
+                                targetHealth = BitConverter.ToInt32(packet.Data, 0);
+                                combatClock.Restart();
+                            }
                         }
                         var selectedSlot = typeof(PlayerHUD).GetField("selectedSlot", BindingFlags.NonPublic | BindingFlags.Instance);
                         var combat = typeof(GameScene).GetMethod("HandleCombatInput", BindingFlags.NonPublic | BindingFlags.Instance);

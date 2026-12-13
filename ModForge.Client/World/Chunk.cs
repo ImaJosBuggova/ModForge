@@ -14,6 +14,7 @@ public class Chunk : GameObject
     public OctreeNode Octree { get; private set; }
 
     ConcurrentQueue<Block> blockLoadQueue = new();
+    private ChunkMesh mesh;
     public bool IsReady => blockLoadQueue.IsEmpty;
 
     public Chunk(GameObject parent, byte[] data) : base(parent)
@@ -45,15 +46,28 @@ public class Chunk : GameObject
     {
         while(blockLoadQueue.TryDequeue(out var block))
         {
-            Add(block);
+            if (block is IChunkBatchedBlock && block.GetType().IsDefined(typeof(ChunkBatchedAttribute), false))
+                AddLocal(block);
+            else
+                Add(block);
             Octree.Insert(block);
         }
+        if (this.OfType<Block>().Any(block => block is IChunkBatchedBlock &&
+            block.GetType().IsDefined(typeof(ChunkBatchedAttribute), false)))
+            mesh = new ChunkMesh(this);
+        Enabled = false;
         base.Update(gameTime);
     }
 
+    public override void Draw(GameTime gameTime) => mesh?.Draw();
+
     protected override void Dispose(bool disposing)
     {
-        if (disposing) Clear();
+        if (disposing)
+        {
+            mesh?.Dispose();
+            Clear();
+        }
         base.Dispose(disposing);
     }
 }

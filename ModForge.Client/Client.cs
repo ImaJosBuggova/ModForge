@@ -21,7 +21,9 @@ public static class Client
     public static bool IsConnected { get { lock (sync) return client != null; } }
     public static event Action Disconnected;
 
-    public static void Connect(string ip, short port, string username)
+    public static void Connect(string ip, short port, string username) => Connect(ip, (int)port, username);
+
+    public static void Connect(string ip, int port, string username)
     {
         Disconnect();
         var connection = new TcpClient();

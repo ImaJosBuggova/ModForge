@@ -122,6 +122,18 @@ class ServerFixture(unittest.TestCase):
 
 
 class ServerTrackingTests(ServerFixture):
+    def test_chunk_request_range_limits(self):
+        alice, _, _ = self.connect("Alice")
+        for coordinates in ((2, 1, 0), (20, 1, -20), (-20, 1, 20), (21, 1, 0), (0, 2, 0)):
+            send_packet(alice, 1, struct.pack("<3i", *coordinates))
+        send_packet(alice, 8, b"chunk-range-check")
+        receive(alice, 0, lambda payload: b"chunk-range-check" in payload)
+        with sqlite3.connect(self.database) as database:
+            chunks = set(database.execute("SELECT X, Y, Z FROM Chunks"))
+        self.assertTrue({(2, 1, 0), (20, 1, -20), (-20, 1, 20)}.issubset(chunks))
+        self.assertNotIn((21, 1, 0), chunks)
+        self.assertNotIn((0, 2, 0), chunks)
+
     def test_chat_commands_and_operator_persistence(self):
         alice, _, _ = self.connect("Alice")
         bob, _, _ = self.connect("Bob")

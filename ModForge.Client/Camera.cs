@@ -48,6 +48,17 @@ public class Camera // : IGameComponent //, IUpdateable // GameComponent(modForg
     }
     float _aspectRatio = 16f / 9f;
 
+    public float FarPlane
+    {
+        get => _farPlane;
+        set
+        {
+            _farPlane = value;
+            updateProjectionMatrix();
+        }
+    }
+    float _farPlane = 100f;
+
     public Vector3 Forward { get; private set; }
     public Matrix View { get; private set; }
     public Matrix Projection { get; private set; }
@@ -64,7 +75,7 @@ public class Camera // : IGameComponent //, IUpdateable // GameComponent(modForg
             _fieldOfView,
             _aspectRatio,
             0.1f,
-            100f
+            _farPlane
         );
     }
 

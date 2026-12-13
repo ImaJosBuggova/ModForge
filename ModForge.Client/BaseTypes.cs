@@ -29,6 +29,8 @@ public class GameObject : DrawableGameComponent, ICollection<GameObject>
         //item.Initialize();
     }
 
+    protected void AddLocal(GameObject item) => children.Add(item);
+
     public void Clear()
     {
         foreach (var child in children)

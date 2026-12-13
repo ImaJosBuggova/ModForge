@@ -73,8 +73,16 @@ public class SingleplayerSessionControls : DrawableGameComponent
             component.Enabled = false;
             if (component is DrawableGameComponent drawable) drawable.Visible = false;
         }
-        session.Stop();
-        game.Scene = new SingleplayerScene(game, message);
+        if (session != null)
+        {
+            session.Stop();
+            game.Scene = new SingleplayerScene(game, message);
+        }
+        else
+        {
+            Client.Disconnect();
+            game.Scene = new MultiplayerScene(game, message);
+        }
     }
 
     protected override void Dispose(bool disposing)

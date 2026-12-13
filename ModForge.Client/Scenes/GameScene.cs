@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Graphics;
 using ModForge.Client.GUI;
 using ModForge.Client.Player;
 using ModForge.Client.Rendering;
@@ -24,6 +25,8 @@ public class GameScene(ModForge modForge) : Scene(modForge)
     private FirstPersonHand hand;
     private ArrowEffects arrowEffects;
     public WorldTimeTracker WorldTime { get; } = new();
+    public BoundingFrustum ViewFrustum { get; } = new(Matrix.Identity);
+    public BasicEffect ChunkEffect { get; private set; }
     public WeatherTracker Weather { get; } = new();
     public WeatherRenderer WeatherRenderer { get; private set; }
     public float WorldLight => MathHelper.Lerp(0.18f, 1f, SkyRenderer.Daylight((float)WorldTime.NormalizedTime));
@@ -34,6 +37,12 @@ public class GameScene(ModForge modForge) : Scene(modForge)
     private readonly Dictionary<(int x, int y, int z), Chunk> chunks = new();
     private readonly HashSet<(int x, int y, int z)> requestedChunks = new();
     private readonly HashSet<(int x, int y, int z)> loadedChunks = new();
+    private readonly Dictionary<(int x, int y, int z), double> inFlightChunks = new();
+    private Queue<(int x, int y, int z)> pendingChunks = new();
+    private const int MaxInFlightChunks = 8;
+    private const double ChunkRequestTimeout = 15;
+    private double chunkClock;
+    private int currentRenderDistance;
     private (int x, int y, int z)? currentChunk;
     public bool HasInitialState { get; private set; }
 
@@ -42,6 +51,7 @@ public class GameScene(ModForge modForge) : Scene(modForge)
         base.Initialize();
         DrawOrder = -100;
         skyRenderer = new SkyRenderer(GraphicsDevice);
+        ChunkEffect = new BasicEffect(GraphicsDevice) { TextureEnabled = true, LightingEnabled = false };
         Player = new Player.Player(this) { Position = new Vector3(0, 1, 0) };
         Inventory = new InventoryController(this);
         Add(Inventory);
@@ -82,11 +92,13 @@ public class GameScene(ModForge modForge) : Scene(modForge)
             {
                 var data = packet.AsType<ChunkData>();
                 var key = (data.X, data.Y, data.Z);
+                inFlightChunks.Remove(key);
                 if (requestedChunks.Contains(key) && !chunks.ContainsKey(key))
                 {
                     var chunk = new Chunk(this, packet.Data);
                     chunks.Add(key, chunk);
-                    Add(chunk);
+                    if (chunk.IsReady) AddLocal(chunk);
+                    else Add(chunk);
                     loadedChunks.Add(key);
                 }
             }
@@ -137,7 +149,7 @@ public class GameScene(ModForge modForge) : Scene(modForge)
 
         SleepingPlayers.Update();
         if (!HasInitialState || Player.IsDead) return;
-        UpdateChunks();
+        UpdateChunks(gameTime.ElapsedGameTime.TotalSeconds);
         if (!IsPaused && Game.IsActive && Inventory.Own != null)
             HandleCombatInput(InputManager.IsJustPressed("Hit"), InputManager.IsJustPressed("Use"));
     }
@@ -200,12 +212,17 @@ public class GameScene(ModForge modForge) : Scene(modForge)
 
     public override void Draw(GameTime gameTime)
     {
+        ViewFrustum.Matrix = Camera.View * Camera.Projection;
         skyRenderer.Draw(Camera, (float)WorldTime.NormalizedTime);
     }
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) skyRenderer?.Dispose();
+        if (disposing)
+        {
+            skyRenderer?.Dispose();
+            ChunkEffect?.Dispose();
+        }
         base.Dispose(disposing);
     }
 
@@ -220,31 +237,60 @@ public class GameScene(ModForge modForge) : Scene(modForge)
          (int)Math.Floor(position.Y / WorldSettings.ChunkSize),
          (int)Math.Floor(position.Z / WorldSettings.ChunkSize));
 
-    private void UpdateChunks()
+    private void UpdateChunks(double elapsedSeconds)
     {
+        if (double.IsFinite(elapsedSeconds) && elapsedSeconds > 0) chunkClock += elapsedSeconds;
         var position = Player.Position;
         var center = ChunkPosition(position);
-        if (currentChunk == center) return;
-        currentChunk = center;
-        PlayerNetworkSync.SendTransform(position, Camera.Rotation);
+        int radius = Math.Clamp(GameSettings.Current.RenderDistance, WorldSettings.MinRenderDistance, WorldSettings.MaxRenderDistance);
         bool InRange((int x, int y, int z) p) =>
-            Math.Abs((long)p.x - center.Item1) <= WorldSettings.ChunkRange &&
-            Math.Abs((long)p.y - center.Item2) <= WorldSettings.ChunkRange &&
-            Math.Abs((long)p.z - center.Item3) <= WorldSettings.ChunkRange;
-        foreach (var key in chunks.Keys.Where(key => !InRange(key)).ToArray())
+            Math.Abs((long)p.x - center.Item1) <= radius &&
+            Math.Abs((long)p.y - center.Item2) <= WorldSettings.VerticalChunkRange &&
+            Math.Abs((long)p.z - center.Item3) <= radius;
+        if (currentChunk != center || currentRenderDistance != radius)
         {
-            Remove(chunks[key]);
-            chunks.Remove(key);
+            currentChunk = center;
+            currentRenderDistance = radius;
+            Camera.FarPlane = Math.Max(100f, (radius + 1) * WorldSettings.ChunkSize * 1.5f);
+            PlayerNetworkSync.SendTransform(position, Camera.Rotation);
+            foreach (var key in chunks.Keys.Where(key => !InRange(key)).ToArray())
+            {
+                Remove(chunks[key]);
+                chunks.Remove(key);
+            }
+            requestedChunks.RemoveWhere(key => !InRange(key));
+            loadedChunks.RemoveWhere(key => !InRange(key));
+            foreach (var key in inFlightChunks.Keys.Where(InRange)) requestedChunks.Add(key);
+            var candidates = new List<(int x, int y, int z)>();
+            for (int x = -radius; x <= radius; x++)
+            for (int z = -radius; z <= radius; z++)
+            for (int y = -WorldSettings.VerticalChunkRange; y <= WorldSettings.VerticalChunkRange; y++)
+            {
+                var key = (center.Item1 + x, center.Item2 + y, center.Item3 + z);
+                if (!requestedChunks.Contains(key)) candidates.Add(key);
+            }
+            pendingChunks = new Queue<(int x, int y, int z)>(candidates
+                .OrderBy(key => (long)(key.x - center.Item1) * (key.x - center.Item1) +
+                                (long)(key.z - center.Item3) * (key.z - center.Item3))
+                .ThenBy(key => Math.Abs(key.y - center.Item2)));
         }
-        requestedChunks.RemoveWhere(key => !InRange(key));
-        loadedChunks.RemoveWhere(key => !InRange(key));
-        for (int x = -WorldSettings.ChunkRange; x <= WorldSettings.ChunkRange; x++)
-        for (int y = -WorldSettings.ChunkRange; y <= WorldSettings.ChunkRange; y++)
-        for (int z = -WorldSettings.ChunkRange; z <= WorldSettings.ChunkRange; z++)
+        foreach (var key in inFlightChunks.Where(entry => chunkClock - entry.Value >= ChunkRequestTimeout)
+                     .Select(entry => entry.Key).ToArray())
         {
-            var key = (center.Item1 + x, center.Item2 + y, center.Item3 + z);
-            if (requestedChunks.Add(key))
-                Client.TrySend(new(1, new ChunkRequestData { X = key.Item1, Y = key.Item2, Z = key.Item3 }.Serialize()));
+            inFlightChunks.Remove(key);
+            if (InRange(key) && !chunks.ContainsKey(key))
+            {
+                requestedChunks.Remove(key);
+                pendingChunks.Enqueue(key);
+            }
+        }
+        while (inFlightChunks.Count < MaxInFlightChunks && pendingChunks.Count > 0)
+        {
+            var key = pendingChunks.Dequeue();
+            if (!InRange(key) || !requestedChunks.Add(key)) continue;
+            if (Client.TrySend(new(1, new ChunkRequestData { X = key.x, Y = key.y, Z = key.z }.Serialize())))
+                inFlightChunks[key] = chunkClock;
+            else requestedChunks.Remove(key);
         }
     }
 }

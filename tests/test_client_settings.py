@@ -35,19 +35,22 @@ if (args[0] == "write")
     GameSettings.Rebind("MoveForward", Keys.S);
     GameSettings.Rebind("Hit", MouseButton.Middle);
     GameSettings.Current.MouseSensitivity = 0.006f;
+    GameSettings.Current.RenderDistance = 12;
     GameSettings.Current.Username = "Builder_42";
     GameSettings.Save();
     if (GameSettings.LastError != null) throw new Exception(GameSettings.LastError);
 }
-else
+else if (args[0] == "read")
 {
     if (InputManager.Bindings["MoveForward"] is not Keys forward || forward != Keys.S ||
         InputManager.Bindings["MoveBackward"] is not Keys backward || backward != Keys.W ||
         InputManager.Bindings["Hit"] is not MouseButton hit || hit != MouseButton.Middle ||
         Math.Abs(GameSettings.Current.MouseSensitivity - 0.006f) > 0.00001f ||
-        GameSettings.Current.Username != "Builder_42")
+        GameSettings.Current.Username != "Builder_42" || GameSettings.Current.RenderDistance != 12)
         throw new Exception("Settings did not survive restart");
 }
+else if (GameSettings.Current.RenderDistance != int.Parse(args[0]))
+    throw new Exception("Render distance was not clamped");
 ''')
             environment = os.environ.copy()
             config = path / "config"
@@ -59,7 +62,12 @@ else
             settings = json.loads((path / "config" / "ModForge" / "client-settings.json").read_text())
             self.assertEqual(settings["Bindings"]["MoveForward"], "Key:S")
             self.assertEqual(settings["Username"], "Builder_42")
+            self.assertEqual(settings["RenderDistance"], 12)
             subprocess.run(["dotnet", str(executable), "read"], check=True, env=environment)
+            for value, expected in ((0, 2), (999, 20)):
+                settings["RenderDistance"] = value
+                (config / "ModForge" / "client-settings.json").write_text(json.dumps(settings))
+                subprocess.run(["dotnet", str(executable), str(expected)], check=True, env=environment)
 
 
 if __name__ == "__main__":

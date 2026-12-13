@@ -6,13 +6,13 @@ using ModForge.Client.Blocks;
 
 namespace ModForge.Client.Mods.Base;
 
-public abstract class ColoredBlock(GameObject parent) : Block(parent)
+public abstract class ColoredBlock(GameObject parent) : Block(parent), IChunkBatchedBlock
 {
     protected abstract Color Color { get; }
     protected abstract string TextureName { get; }
     protected abstract Texture2D Texture { get; set; }
 
-    public override void Draw(GameTime gameTime)
+    public Texture2D GetChunkTexture()
     {
         if (Texture == null || Texture.IsDisposed || Texture.GraphicsDevice != GraphicsDevice)
         {
@@ -36,11 +36,17 @@ public abstract class ColoredBlock(GameObject parent) : Block(parent)
             }
         }
 
-        Effect.Texture = Texture;
+        return Texture;
+    }
+
+    public override void Draw(GameTime gameTime)
+    {
+        Effect.Texture = GetChunkTexture();
         base.Draw(gameTime);
     }
 }
 
+[ChunkBatched]
 public sealed class GrassBlock(GameObject parent) : ColoredBlock(parent)
 {
     private static Texture2D texture;
@@ -49,6 +55,7 @@ public sealed class GrassBlock(GameObject parent) : ColoredBlock(parent)
     protected override Texture2D Texture { get => texture; set => texture = value; }
 }
 
+[ChunkBatched]
 public sealed class DirtBlock(GameObject parent) : ColoredBlock(parent)
 {
     private static Texture2D texture;
@@ -57,6 +64,7 @@ public sealed class DirtBlock(GameObject parent) : ColoredBlock(parent)
     protected override Texture2D Texture { get => texture; set => texture = value; }
 }
 
+[ChunkBatched]
 public sealed class StoneBlock(GameObject parent) : ColoredBlock(parent)
 {
     private static Texture2D texture;

@@ -94,7 +94,7 @@ static class Probe
                 loaded[2] is StoneBlock && loaded[3] is StoneBlock, "Chunk block deserialization");
             Check(loaded[0].Position.X == -1 && loaded[3].Position.X == -4, "Chunk world coordinates");
 
-            game.Scene = new ProbeScene(game);
+            game.Scene = new ProbeScene(game, chunk);
             game.Run();
             foreach (var blockType in new[] { typeof(GrassBlock), typeof(DirtBlock), typeof(StoneBlock) })
             {
@@ -120,7 +120,7 @@ static class Probe
 
 public sealed class ExternalBlock(GameObject parent) : Block(parent);
 
-public sealed class ProbeScene(ModForge.Client.ModForge game) : Scene(game)
+public sealed class ProbeScene(ModForge.Client.ModForge game, ModForge.Client.World.Chunk probeChunk) : Scene(game)
 {
     private int frames;
     private bool skyChecked;
@@ -141,11 +141,21 @@ public sealed class ProbeScene(ModForge.Client.ModForge game) : Scene(game)
         Add(new GrassBlock(this) { Position = new Vector3(-1, 2, -3) });
         Add(new DirtBlock(this) { Position = new Vector3(0, 2, -3) });
         Add(new StoneBlock(this) { Position = new Vector3(1, 2, -3) });
+        Add(probeChunk);
     }
 
     public override void Update(GameTime gameTime)
     {
-        if (++frames >= 3) Game.Exit();
+        if (++frames == 2)
+        {
+            var grass = probeChunk.OfType<GrassBlock>().Single();
+            var external = probeChunk.OfType<ExternalBlock>().Single();
+            if (Game.Components.Contains(grass) || !Game.Components.Contains(external))
+                throw new Exception("Chunk batching changed custom block behavior");
+            if (!probeChunk.Octree.Raycast(new Ray(new Vector3(-1, 0, 3), Vector3.Forward), 5, out var selected, out _) || selected != grass)
+                throw new Exception("Batched blocks must remain selectable");
+        }
+        if (frames >= 3) Game.Exit();
     }
 
     public override void Draw(GameTime gameTime)

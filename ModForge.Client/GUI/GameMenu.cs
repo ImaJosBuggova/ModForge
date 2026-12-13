@@ -3,6 +3,7 @@ using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
 using ModForge.Client.Scenes;
+using ModForge.Core;
 
 namespace ModForge.Client.GUI;
 
@@ -74,8 +75,11 @@ public class GameMenu : GameObject
 
     public override void Update(GameTime gameTime)
     {
-        var keyboard = Keyboard.GetState();
-        var mouse = Mouse.GetState();
+        HandleInput(Keyboard.GetState(), Mouse.GetState());
+    }
+
+    internal void HandleInput(KeyboardState keyboard, MouseState mouse)
+    {
         suppressGameplayInput = false;
         if (inGame && (((GameScene)Parent).Chat?.BlocksGameplay == true ||
                    ((GameScene)Parent).Inventory?.BlocksGameplay == true))
@@ -146,11 +150,22 @@ public class GameMenu : GameObject
                 }
                 if (leftPressed)
                 {
+                    if (new Rectangle(340, 520, 55, 36).Contains(position))
+                    {
+                        GameSettings.Current.RenderDistance = Math.Max(WorldSettings.MinRenderDistance, GameSettings.Current.RenderDistance - 1);
+                        GameSettings.Save();
+                    }
+                    else if (new Rectangle(510, 520, 55, 36).Contains(position))
+                    {
+                        GameSettings.Current.RenderDistance = Math.Min(WorldSettings.MaxRenderDistance, GameSettings.Current.RenderDistance + 1);
+                        GameSettings.Save();
+                    }
                     for (int index = 0; index < Actions.Length; index++)
                         if (BindingBounds(index).Contains(position)) bindingAction = Actions[index].Action;
                     if (new Rectangle(55, 566, 240, 46).Contains(position))
                     {
                         GameSettings.Current.MouseSensitivity = GameSettings.DefaultSensitivity;
+                        GameSettings.Current.RenderDistance = WorldSettings.MinRenderDistance;
                         foreach (var binding in InputManager.DefaultBindings())
                             InputManager.Bindings[binding.Key] = binding.Value;
                         GameSettings.Save();
@@ -218,6 +233,10 @@ public class GameMenu : GameObject
                 string text = bindingAction == Actions[index].Action ? "Press a key..." : BindingName(Actions[index].Action);
                 DrawButton(BindingBounds(index), text);
             }
+            DrawText("Render distance", new Vector2(55, 528), Color.White);
+            DrawButton(new Rectangle(340, 520, 55, 36), "-");
+            DrawCentered(GameSettings.Current.RenderDistance.ToString(), new Rectangle(400, 520, 105, 36), Color.White);
+            DrawButton(new Rectangle(510, 520, 55, 36), "+");
             DrawButton(new Rectangle(55, 566, 240, 46), "Reset defaults");
             DrawButton(new Rectangle(325, 566, 240, 46), "Back");
             if (GameSettings.LastError != null) DrawText(GameSettings.LastError, new Vector2(55, 622), Color.IndianRed);

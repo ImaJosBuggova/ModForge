@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 using Microsoft.Xna.Framework.Input;
+using ModForge.Core;
 
 namespace ModForge.Client;
 
@@ -15,6 +16,7 @@ public class GameSettings
     public const int MaxUsernameLength = 24;
 
     public float MouseSensitivity { get; set; } = DefaultSensitivity;
+    public int RenderDistance { get; set; } = WorldSettings.MinRenderDistance;
     public string Username { get; set; } = DefaultUsername;
     public Dictionary<string, string> Bindings { get; set; } = new();
 
@@ -40,6 +42,7 @@ public class GameSettings
                 Current = JsonSerializer.Deserialize<GameSettings>(File.ReadAllText(SettingsPath)) ?? new();
             Current.MouseSensitivity = float.IsFinite(Current.MouseSensitivity)
                 ? Math.Clamp(Current.MouseSensitivity, MinSensitivity, MaxSensitivity) : DefaultSensitivity;
+            Current.RenderDistance = Math.Clamp(Current.RenderDistance, WorldSettings.MinRenderDistance, WorldSettings.MaxRenderDistance);
             Current.Username = NormalizeUsername(Current.Username);
             if (Current.Bindings != null)
             {

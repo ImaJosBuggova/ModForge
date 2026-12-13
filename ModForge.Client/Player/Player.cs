@@ -100,13 +100,11 @@ public class Player(GameScene scene) : Object3D(scene)
 
             float closest = MaxBlockSelectDistance;
 
-            foreach (var block in scene.OfType<Chunk>().SelectMany(c => c.OfType<Block>()))
+            foreach (var chunk in scene.OfType<Chunk>())
             {
-                float? hit = ray.Intersects(block.BoundingBox);
-
-                if (hit.HasValue && hit.Value < closest)
+                if (chunk.Octree.Raycast(ray, closest, out var block, out float distance))
                 {
-                    closest = hit.Value;
+                    closest = distance;
                     SelectedBlock = block;
                 }
             }
