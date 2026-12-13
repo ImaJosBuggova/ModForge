@@ -21,13 +21,11 @@ namespace ModForge.Server
             var line = Console.ReadLine() 
                 ?? throw new Exception("Value must be selected");
 
-            if (line.Equals("N", StringComparison.OrdinalIgnoreCase))
-            {
-                return CreateNewSave(savesDir);
-            }
-
-            var saveInput = Convert.ToInt32(line);
-            return saves[saveInput];
+            var save = line.Equals("N", StringComparison.OrdinalIgnoreCase)
+                ? CreateNewSave(savesDir)
+                : saves[Convert.ToInt32(line)];
+            Server.ConfigureWorld(save);
+            return save;
         }
 
         private static DirectoryInfo CreateNewSave(DirectoryInfo savesDir)
@@ -37,13 +35,7 @@ namespace ModForge.Server
 
             Console.WriteLine("Enter world generation:");
 
-            var worldGens = Assembly.GetExecutingAssembly()
-                .GetTypes()
-                .Where(t =>
-                    t.IsClass &&
-                    !t.IsAbstract &&
-                    t.IsSubclassOf(typeof(WorldGen)))
-                .ToArray();
+            var worldGens = ModLoader.WorldGenerators();
 
             for (int i = 0; i < worldGens.Length; i++)
             {

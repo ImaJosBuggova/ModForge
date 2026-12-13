@@ -1,12 +1,38 @@
 using System.Net.Sockets;
 using ModForge.Server.Model;
+using ModForge.Core;
+using ModForge.Core.Network;
 
 namespace ModForge.Server;
 
 public class NetworkPlayer(TcpClient client)
 {
+    private static int nextId;
+    public readonly int Id = Interlocked.Increment(ref nextId);
     public readonly TcpClient Client = client;
     public readonly NetworkStream Stream = client.GetStream();
     public Player? Player { get; set; }
     public bool Connected => Client.Connected;
+    public bool HasTransform { get; set; }
+    public PlayerTransformData Transform { get; set; } = new();
+    public HashSet<int> VisiblePlayers { get; } = [];
+    public HashSet<int> VisibleSleepers { get; } = [];
+    public StatCollection Stats { get; } = CreateStats();
+    public float FallStartY { get; set; }
+    public DateTime LastAttackUtc { get; set; } = DateTime.MinValue;
+    public long LastMovementTicks { get; set; }
+    public double MovementCredit { get; set; } = 0.75;
+    public double UpCredit { get; set; } = 0.5;
+    public double DownCredit { get; set; } = 0.5;
+    public float GroundHeight { get; set; }
+    public bool AwaitingCorrection { get; set; }
+    public int CorrectionId { get; set; }
+
+    private static StatCollection CreateStats()
+    {
+        var stats = new StatCollection();
+        stats.Add("Health", 20);
+        stats.Add("MaxHealth", 20);
+        return stats;
+    }
 }

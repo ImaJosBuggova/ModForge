@@ -7,7 +7,7 @@ namespace ModForge.Client.Scenes;
 
 public class MultiplayerScene(ModForge modForge) : Scene(modForge)
 {
-    TextInput ipInput, portInput, usernameInput;
+    TextInput ipInput, portInput;
     public override void Initialize()
     {
         int halfWidth  = GraphicsDevice.Viewport.Width / 2;      // half screen width
@@ -29,13 +29,6 @@ public class MultiplayerScene(ModForge modForge) : Scene(modForge)
         };
         Add(portInput);
 
-        usernameInput = new TextInput(this)
-        {
-            Bounds = new Rectangle(x, y += 70, halfWidth, 50),
-            Text = "Coco"
-        };
-        Add(usernameInput);
-
         var connectBtn = new Button(this)
         {
             Bounds = new Rectangle(x, y += 70, halfWidth, 50),
@@ -44,7 +37,7 @@ public class MultiplayerScene(ModForge modForge) : Scene(modForge)
 
         connectBtn.OnClick += () =>
         {
-            Client.Connect(ipInput.Text, Convert.ToInt16(portInput.Text), usernameInput.Text);
+            Client.Connect(ipInput.Text, Convert.ToInt16(portInput.Text), GameSettings.NormalizeUsername(GameSettings.Current.Username));
             // var client = new Client();
             // client.Connect();
 

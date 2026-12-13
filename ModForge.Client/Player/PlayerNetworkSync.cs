@@ -1,4 +1,5 @@
-using System.Collections.Generic;
+using System;
+using System.IO;
 using Microsoft.Xna.Framework;
 using ModForge.Client.Scenes;
 using ModForge.Core;
@@ -9,39 +10,55 @@ namespace ModForge.Client.Player;
 public class PlayerNetworkSync(Player player) : GameObject(player)
 {
     public new Player Parent => (Player)base.Parent;
-    public GameScene Scene => (GameScene)Game.Scene;
+    public GameScene Scene => (GameScene)Parent.Parent;
     
-    readonly float _interval = 0.1f;
+    const float Interval = 0.1f;
 
     Vector3 _lastPosition;
-    Quaternion _lastRotation;
+    float _lastPitch;
+    float _lastYaw;
+    bool _sentTransform;
     float _timer;
 
     public void Update(float delta)
     {
         _timer += delta;
 
-        if (_timer < _interval)
+        if (_timer < Interval)
             return;
 
-        bool moved =
-            Vector3.DistanceSquared(Parent.Position, _lastPosition) > 0.0001f ||
-            Quaternion.Dot(Scene.Camera.Rotation, _lastRotation) < 0.9999f;
+        var rotation = Scene.Camera.Rotation;
+        bool moved = !_sentTransform || Parent.Position != _lastPosition ||
+            rotation.X != _lastPitch || rotation.Y != _lastYaw;
 
         if (!moved)
             return;
 
         _timer = 0f;
         _lastPosition = Parent.Position;
-        _lastRotation = Scene.Camera.Rotation;
+        _lastPitch = rotation.X;
+        _lastYaw = rotation.Y;
+        _sentTransform = true;
 
-        Client.Stream.SendPacket(new (2, new PlayerTransformData
+        SendTransform(Parent.Position, rotation);
+    }
+
+    public static void SendTransform(Vector3 position, Quaternion rotation)
+    {
+        var stream = Client.Stream;
+        if (stream == null) return;
+        try
         {
-            PositionX = Parent.Position.X,
-            PositionY = Parent.Position.Y,
-            PositionZ = Parent.Position.Z,
-            RotationX = Scene.Camera.Rotation.X,
-            RotationY = Scene.Camera.Rotation.Y
-        }.Serialize()));
+            stream.SendPacket(new (2, new PlayerTransformData
+            {
+                PositionX = position.X,
+                PositionY = position.Y,
+                PositionZ = position.Z,
+                RotationX = rotation.X,
+                RotationY = rotation.Y
+            }.Serialize()));
+        }
+        catch (IOException) { }
+        catch (ObjectDisposedException) { }
     }
 }

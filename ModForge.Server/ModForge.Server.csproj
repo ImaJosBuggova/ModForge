@@ -2,18 +2,35 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Proxies" Version="8.0.22" />
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="8.0.22" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Proxies" Version="10.0.0" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.0" />
+    <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" Version="3.53.3" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\ModForge.Core\ModForge.Core.csproj" />
   </ItemGroup>
+
+  <ItemGroup>
+    <Compile Remove="World/BaseWorldGen.cs" />
+  </ItemGroup>
+
+  <Target Name="BuildBaseServerMod" AfterTargets="Build" Condition="'$(BuildBaseMods)' != 'false'">
+    <MSBuild Projects="../ModForge.Client/Mods/Base/Server/Base.Server.csproj" Targets="Restore;Build"
+             RemoveProperties="OutputPath;OutDir"
+             Properties="Configuration=$(Configuration);BuildBaseMods=false;BaseModHostDirectory=$(TargetDir);BaseModOutputDirectory=$(TargetDir)Mods/Base/" />
+  </Target>
+  <Target Name="PublishBaseServerMod" AfterTargets="Publish" Condition="'$(BuildBaseMods)' != 'false'">
+    <ItemGroup>
+      <BaseServerModFiles Include="$(TargetDir)Mods/Base/**/*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(BaseServerModFiles)" DestinationFiles="@(BaseServerModFiles->'$(PublishDir)Mods/Base/%(RecursiveDir)%(Filename)%(Extension)')" />
+  </Target>
 
 </Project>

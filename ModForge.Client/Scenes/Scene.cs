@@ -8,6 +8,7 @@ public abstract class Scene(ModForge modForge) : GameObject(modForge)
 
     public override void Initialize()
     {
+        base.Initialize();
         //Game.Components.Add(Camera);
     }
 

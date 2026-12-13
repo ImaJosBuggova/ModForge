@@ -36,6 +36,7 @@ public class PlayerMovement
         if (movement == Vector3.Zero)
             return Vector3.Zero;
 
-        return Vector3.Normalize(movement) * _speed * delta;
+        float speed = _scene.InputManager.IsPressed("Sprint") ? _speed * 1.5f : _speed;
+        return Vector3.Normalize(movement) * speed * delta;
     }
 }

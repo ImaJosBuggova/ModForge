@@ -10,7 +10,7 @@ namespace ModForge.Client.Player;
 public class PlayerPhysics(Player player) : GameObject(player)
 {
     public new Player Parent => (Player)base.Parent;
-    public GameScene Scene => (GameScene)Game.Scene;
+    public GameScene Scene => (GameScene)Parent.Parent;
 
     float _verticalVelocity;
 
@@ -18,31 +18,42 @@ public class PlayerPhysics(Player player) : GameObject(player)
     const float JumpVelocity = 10f;
 
     public bool IsGrounded { get; private set; }
+    public bool JustLanded { get; private set; }
 
     public void Update(float delta)
     {
+        bool wasGrounded = IsGrounded;
         // Apply gravity
         _verticalVelocity += Gravity * delta;
 
         // Jump
-        if (IsGrounded && Scene.InputManager.IsJustPressed("Jump"))
+        if (!Scene.IsPaused && IsGrounded && Scene.InputManager.IsJustPressed("Jump"))
         {
             _verticalVelocity = JumpVelocity;
             IsGrounded = false;
         }
 
         // Move vertically
-        bool hitGround = MoveVertical(_verticalVelocity * delta);
+        bool falling = _verticalVelocity <= 0;
+        bool hit = MoveVertical(_verticalVelocity * delta);
 
-        if (hitGround)
+        if (hit)
         {
             _verticalVelocity = 0f;
-            IsGrounded = true;
+            IsGrounded = falling;
         }
         else
         {
             IsGrounded = false;
         }
+        JustLanded = IsGrounded && !wasGrounded;
+    }
+
+    public void Reset()
+    {
+        _verticalVelocity = 0;
+        IsGrounded = false;
+        JustLanded = false;
     }
 
     bool MoveVertical(float deltaY)

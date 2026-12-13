@@ -1,0 +1,204 @@
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SERVER = ROOT / "ModForge.Server" / "ModForge.Server.csproj"
+
+
+HARNESS = r'''
+using System.Buffers.Binary;
+using System.Net;
+using System.Net.Sockets;
+using Microsoft.EntityFrameworkCore;
+using ModForge.Core;
+using ModForge.Core.Network;
+using ModForge.Server;
+using ModForge.Server.Model;
+
+static class Test
+{
+    static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
+    static NetworkPacket Receive(TcpClient client)
+    {
+        client.GetStream().ReadTimeout = 1000;
+        return client.GetStream().HandlePacket() ?? throw new Exception("Missing inventory packet");
+    }
+    static void NoPacket(TcpClient client)
+    {
+        client.GetStream().ReadTimeout = 150;
+        Check(client.GetStream().HandlePacket() == null, "Unexpected inventory packet");
+    }
+    static InventoryState State(TcpClient client, bool readOnly)
+    {
+        var packet = Receive(client);
+        Check(packet.Code == 10 && InventoryProtocol.TryDeserialize(packet.Data, out _), "Invalid inventory state packet");
+        InventoryProtocol.TryDeserialize(packet.Data, out var state);
+        Check(state!.ReadOnly == readOnly, "Wrong inventory access mode");
+        return state;
+    }
+    static void Sql(DbFactory factory, string sql)
+    {
+        using var context = factory.CreateDbContext();
+        context.Database.ExecuteSqlRaw(sql);
+    }
+    static void Main(string[] args)
+    {
+        var path = args[0];
+        var factory = new DbFactory(path);
+        Sql(factory, "DROP TABLE InventorySlots; DROP TABLE PlayerInventories; ALTER TABLE Players DROP COLUMN Health;");
+        factory = new DbFactory(path);
+        using (var context = factory.CreateDbContext())
+        {
+            context.Players.AddRange(new Player { Username = "observer", PositionY = 1 },
+                new Player { Username = "sleeper", PositionX = 4, PositionY = 1 },
+                new Player { Username = "dead", PositionX = 1, PositionY = 1, Health = 0 },
+                new Player { Username = "far", PositionX = 6, PositionY = 1 });
+            context.SaveChanges();
+        }
+        int observerId, sleeperId, deadId, farId;
+        Player observer;
+        using (var context = factory.CreateDbContext())
+        {
+            observer = context.Players.Single(p => p.Username == "observer");
+            observerId = observer.Id;
+            sleeperId = context.Players.Single(p => p.Username == "sleeper").Id;
+            deadId = context.Players.Single(p => p.Username == "dead").Id;
+            farId = context.Players.Single(p => p.Username == "far").Id;
+        }
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var client = new TcpClient();
+        client.Connect((IPEndPoint)listener.LocalEndpoint);
+        using var socket = listener.AcceptTcpClient();
+        var connection = new NetworkPlayer(socket) { Player = observer, HasTransform = true,
+            Transform = new PlayerTransformData { PositionY = 1, RotationY = -MathF.PI / 2 } };
+        connection.VisibleSleepers.UnionWith(new[] { sleeperId, deadId, farId });
+        Server.Players.TryAdd(connection, 0);
+        var service = new InventoryService(factory, new WorldGeometry(factory, new TestWorld(false)));
+        service.SendInitial(connection);
+        var initial = State(client, false);
+        Check(initial.PlayerId == observerId && initial.Slots[0]?.ItemId == "base:survey" &&
+            initial.Slots[1]?.ItemId == "base:clock" && initial.Slots[2]?.ItemId == "base:signal", "Starter items");
+
+        service.HandlePacket(connection, new NetworkPacket(10, [1, 0, 10]));
+        var moved = State(client, false);
+        Check(moved.Slots[0] == null && moved.Slots[10]?.ItemId == "base:survey", "Move into empty slot");
+        service.HandlePacket(connection, new NetworkPacket(10, [1, 1, 10]));
+        moved = State(client, false);
+        Check(moved.Slots[1]?.ItemId == "base:survey" && moved.Slots[10]?.ItemId == "base:clock", "Swap occupied slots");
+        foreach (byte[] invalid in new byte[][] { [], [1], [1, 0, 30], [2, 0, 1], [1, 0, 1, 0] })
+        {
+            service.HandlePacket(connection, new NetworkPacket(10, invalid));
+            NoPacket(client);
+        }
+        factory = new DbFactory(path);
+        service = new InventoryService(factory, new WorldGeometry(factory, new TestWorld(false)));
+        service.SendInitial(connection);
+        moved = State(client, false);
+        Check(moved.Slots[1]?.ItemId == "base:survey" && moved.Slots[10]?.ItemId == "base:clock", "Restart persistence");
+        Check(service.SetSlot(observerId, 1, new InventorySlot("plugin:custom", 7)), "Plugin grant");
+        Check(State(client, false).Slots[1] == new InventorySlot("plugin:custom", 7), "Plugin ID persistence");
+        Check(!service.SetSlot(observerId, -1, new InventorySlot("plugin:custom", 1)) &&
+            !service.SetSlot(observerId, 1, new InventorySlot("plugin:custom", 0)) &&
+            !service.SetSlot(observerId, 1, new InventorySlot(new string('x', 129), 1)) &&
+            !service.SetSlot(999999, 1, new InventorySlot("plugin:custom", 1)), "Invalid grants rejected");
+        NoPacket(client);
+        Check(service.Give("observer", new InventorySlot("plugin:custom", 3)), "Plugin stack grant");
+        Check(State(client, false).Slots[1] == new InventorySlot("plugin:custom", 10), "Plugin stack count");
+        Check(!service.Give("missing", new InventorySlot("plugin:custom", 1)) &&
+            !service.Give("observer", new InventorySlot("plugin:custom", 0)), "Invalid give accepted");
+        NoPacket(client);
+
+        foreach (int id in new[] { -1, 0, observerId, deadId, farId, 999999 })
+        {
+            var bytes = new byte[4]; BinaryPrimitives.WriteInt32LittleEndian(bytes, id);
+            service.HandlePacket(connection, new NetworkPacket(11, bytes));
+            NoPacket(client);
+        }
+        service.HandlePacket(connection, new NetworkPacket(11, [1, 2, 3]));
+        NoPacket(client);
+        connection.Transform.RotationY = 0;
+        service.HandlePacket(connection, new NetworkPacket(11, InventoryProtocol.InspectRequest(sleeperId)));
+        NoPacket(client);
+        connection.Transform.RotationY = -MathF.PI / 2;
+        service.HandlePacket(connection, new NetworkPacket(11, InventoryProtocol.InspectRequest(sleeperId)));
+        var sleeper = State(client, true);
+        Check(sleeper.PlayerId == sleeperId && sleeper.Slots[0]?.ItemId == "base:survey", "Offline inventory");
+        service.HandlePacket(connection, new NetworkPacket(10, [1, 0, 5]));
+        State(client, false);
+        service.HandlePacket(connection, new NetworkPacket(11, InventoryProtocol.InspectRequest(sleeperId)));
+        Check(State(client, true).Slots[0]?.ItemId == "base:survey", "Cannot mutate inspected inventory");
+
+        using var secondClient = new TcpClient();
+        secondClient.Connect((IPEndPoint)listener.LocalEndpoint);
+        using var secondSocket = listener.AcceptTcpClient();
+        Player sleeperPlayer;
+        using (var context = factory.CreateDbContext()) sleeperPlayer = context.Players.Single(p => p.Id == sleeperId);
+        var online = new NetworkPlayer(secondSocket) { Player = sleeperPlayer };
+        Server.Players.TryAdd(online, 0);
+        service.HandlePacket(connection, new NetworkPacket(11, InventoryProtocol.InspectRequest(sleeperId)));
+        NoPacket(client);
+        Server.Players.TryRemove(online, out _);
+        var blocked = new InventoryService(factory, new WorldGeometry(factory, new TestWorld(true)));
+        blocked.HandlePacket(connection, new NetworkPacket(11, InventoryProtocol.InspectRequest(sleeperId)));
+        NoPacket(client);
+        connection.AwaitingCorrection = true;
+        service.HandlePacket(connection, new NetworkPacket(11, InventoryProtocol.InspectRequest(sleeperId)));
+        NoPacket(client);
+        connection.AwaitingCorrection = false;
+        connection.Stats.Get<int>("Health").Value = 0;
+        service.HandlePacket(connection, new NetworkPacket(10, [1, 0, 1]));
+        NoPacket(client);
+        connection.Stats.Get<int>("Health").Value = 20;
+
+        Sql(factory, $"DELETE FROM InventorySlots WHERE PlayerId = {observerId}; " +
+            $"WITH RECURSIVE n(value) AS (SELECT 0 UNION ALL SELECT value + 1 FROM n WHERE value < 29) " +
+            $"INSERT INTO InventorySlots (PlayerId, Slot, ItemId, Count) SELECT {observerId}, value, 'full:item', 9999 FROM n;");
+        Check(!service.Give("observer", new InventorySlot("plugin:custom", 1)), "Full inventory accepted item");
+        service.SendInitial(connection);
+        Check(State(client, false).Slots.All(slot => slot == new InventorySlot("full:item", 9999)), "Full inventory changed");
+        Sql(factory, $"DELETE FROM InventorySlots WHERE PlayerId = {observerId}");
+        service.SendInitial(connection);
+        Check(State(client, false).Slots.All(slot => slot == null), "Empty inventory must stay empty");
+        var malformed = new byte[] { 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 2, 0xff, 0xff };
+        Check(!InventoryProtocol.TryDeserialize(malformed, out _), "Invalid UTF-8 rejected");
+        Check(!InventoryProtocol.TryDeserialize(new byte[5000], out _), "Oversized state rejected");
+        Server.Players.TryRemove(connection, out _);
+        Console.WriteLine("inventory integration passed");
+    }
+}
+
+sealed class TestWorld(bool wall) : WorldGen
+{
+    public override List<Block> GetChunkBlocks(int x, int y, int z)
+    {
+        if (wall && x == 0 && y == 0 && z == 0)
+            return [new Block { X = 2, Y = 3, Z = 0, Type = "wall" }];
+        return [];
+    }
+}
+'''
+
+
+class InventoryTests(unittest.TestCase):
+    def test_inventory_service_protocol_migration_and_security(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            project = f'''<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
+  <ItemGroup><ProjectReference Include="{escape(str(SERVER))}" AdditionalProperties="BuildBaseMods=false" /></ItemGroup>
+</Project>'''
+            (path / "Probe.csproj").write_text(project)
+            (path / "Program.cs").write_text(HARNESS)
+            result = subprocess.run(["dotnet", "run", "--project", str(path / "Probe.csproj"), "--", str(path / "old.db")],
+                                    capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("inventory integration passed", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

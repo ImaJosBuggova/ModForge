@@ -1,0 +1,260 @@
+using System.Text;
+using System.Diagnostics;
+using System.Numerics;
+using ModForge.Core;
+using ModForge.Core.Network;
+using ModForge.Server.Model;
+
+namespace ModForge.Server;
+
+public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometry)
+{
+    private const float AttackRange = 5f;
+    private const int AttackDamage = 4;
+    private static readonly TimeSpan AttackCooldown = TimeSpan.FromSeconds(0.5);
+
+    public void Login(NetworkPlayer connection, string username)
+    {
+        if (connection.Player != null || string.IsNullOrWhiteSpace(username) || username.Length > 128 ||
+            Encoding.UTF8.GetByteCount(username) > 256 || username.Any(char.IsControl) ||
+            Server.Players.Keys.Any(p => p != connection && p.Player?.Username == username))
+        {
+            Console.WriteLine($"Rejected duplicate or invalid login: {username}");
+            connection.Client.Close();
+            return;
+        }
+
+        using var ctx = dbFactory.CreateDbContext();
+        var player = ctx.Players.FirstOrDefault(x => x.Username == username);
+        if (player == null)
+        {
+            player = ctx.Players.Add(new Player { Username = username, PositionY = 1 }).Entity;
+            ctx.SaveChanges();
+        }
+        if (player.Health <= 0)
+        {
+            player.Health = 20;
+            player.PositionX = 0;
+            player.PositionY = 1;
+            player.PositionZ = 0;
+            player.RotationX = 0;
+            player.RotationY = 0;
+            ctx.SaveChanges();
+        }
+        connection.Player = player;
+        connection.Stats.Get<int>("Health").Value = player.Health;
+        connection.Transform = new PlayerTransformData
+        {
+            PositionX = (float)player.PositionX, PositionY = (float)player.PositionY,
+            PositionZ = (float)player.PositionZ, RotationX = (float)player.RotationX,
+            RotationY = (float)player.RotationY
+        };
+        connection.HasTransform = true;
+        ResetMovement(connection);
+        Send(connection, new(5, connection.Transform.Serialize()));
+        SendHealth(connection);
+        Server.WorldTime.SendTo(connection);
+        foreach (var other in Server.Players.Keys.Where(x => x.Connected))
+            Send(other, new(0, Encoding.UTF8.GetBytes($"{username} joined the game")));
+        Console.WriteLine($"{username} joined the game");
+        RefreshVisibility();
+    }
+
+    public void UpdateTransform(NetworkPlayer connection, PlayerTransformData transform)
+    {
+        if (connection.Player == null || connection.Stats.Get<int>("Health").Value <= 0 ||
+            connection.AwaitingCorrection) return;
+        var old = Position(connection.Transform);
+        var next = Position(transform);
+        double elapsed = Math.Min(1, Stopwatch.GetElapsedTime(connection.LastMovementTicks).TotalSeconds);
+        connection.LastMovementTicks = Stopwatch.GetTimestamp();
+        connection.MovementCredit = Math.Min(5.75, connection.MovementCredit + elapsed * 7.875);
+        connection.UpCredit = Math.Min(10.5, connection.UpCredit + elapsed * 10.5);
+        connection.DownCredit = Math.Min(55.5, connection.DownCredit + elapsed * 55);
+        double horizontal = Math.Sqrt(Math.Pow(next.X - old.X, 2) + Math.Pow(next.Z - old.Z, 2));
+        float vertical = next.Y - old.Y;
+        bool valid = horizontal <= connection.MovementCredit &&
+            vertical <= connection.UpCredit && -vertical <= connection.DownCredit &&
+            next.Y <= connection.GroundHeight + 1.9f &&
+            transform.RotationX >= -MathF.PI / 2 && transform.RotationX <= MathF.PI / 2 &&
+            geometry.PathClear(old, new Vector3(next.X, old.Y, old.Z)) &&
+            geometry.PathClear(new Vector3(next.X, old.Y, old.Z), new Vector3(next.X, old.Y, next.Z)) &&
+            geometry.PathClear(new Vector3(next.X, old.Y, next.Z), next);
+        if (!valid)
+        {
+            Console.WriteLine($"Rejected movement from {connection.Player.Username}.");
+            connection.AwaitingCorrection = true;
+            connection.CorrectionId++;
+            Send(connection, new(6, new MovementCorrectionData
+            {
+                Id = connection.CorrectionId, Transform = connection.Transform
+            }.Serialize()));
+            return;
+        }
+        connection.MovementCredit -= horizontal;
+        if (vertical > 0) connection.UpCredit -= vertical;
+        else connection.DownCredit += vertical;
+        bool grounded = geometry.IsGrounded(next);
+        if (grounded) connection.GroundHeight = next.Y;
+        connection.FallStartY = Math.Max(connection.FallStartY, transform.PositionY);
+        connection.Transform = transform;
+        SaveTransform(connection);
+        if (grounded) Land(connection);
+        RefreshVisibility();
+    }
+
+    public void Land(NetworkPlayer connection)
+    {
+        if (!connection.HasTransform || connection.AwaitingCorrection ||
+            connection.Stats.Get<int>("Health").Value <= 0 || !geometry.IsGrounded(Position(connection.Transform))) return;
+        var distance = connection.FallStartY - connection.Transform.PositionY;
+        connection.FallStartY = connection.Transform.PositionY;
+        if (distance > 3)
+            Damage(connection, (int)Math.Min(int.MaxValue, Math.Floor((double)distance - 3)));
+    }
+
+    public void Attack(NetworkPlayer attacker, int targetId)
+    {
+        if (!attacker.HasTransform || attacker.Stats.Get<int>("Health").Value <= 0 ||
+            !attacker.VisiblePlayers.Contains(targetId) ||
+            DateTime.UtcNow - attacker.LastAttackUtc < AttackCooldown) return;
+        var target = Server.Players.Keys.FirstOrDefault(p => p.Id == targetId);
+        if (target == null || !target.HasTransform || target.Stats.Get<int>("Health").Value <= 0) return;
+        var a = attacker.Transform;
+        var b = target.Transform;
+        if (attacker.AwaitingCorrection) return;
+        var eye = Position(a) + new Vector3(0, 1.8f, 0);
+        var direction = new Vector3(-MathF.Sin(a.RotationY) * MathF.Cos(a.RotationX),
+            MathF.Sin(a.RotationX), -MathF.Cos(a.RotationY) * MathF.Cos(a.RotationX));
+        if (!geometry.CanHit(eye, direction, Position(b), AttackRange)) return;
+        attacker.LastAttackUtc = DateTime.UtcNow;
+        Damage(target, AttackDamage);
+    }
+
+    public void Respawn(NetworkPlayer connection)
+    {
+        if (connection.Player == null || connection.Stats.Get<int>("Health").Value > 0) return;
+        connection.Transform = new PlayerTransformData { PositionY = 1 };
+        connection.FallStartY = 1;
+        connection.HasTransform = true;
+        connection.Stats.Get<int>("Health").Value = connection.Stats.Get<int>("MaxHealth").Value;
+        connection.AwaitingCorrection = false;
+        ResetMovement(connection);
+        SaveTransform(connection);
+        Send(connection, new(5, connection.Transform.Serialize()));
+        SendHealth(connection);
+        RefreshVisibility();
+    }
+
+    public void RefreshVisibility()
+    {
+        var players = Server.Players.Keys.Where(p => p.Player != null && p.HasTransform &&
+            p.Stats.Get<int>("Health").Value > 0 && p.Connected).ToArray();
+        var onlineIds = Server.Players.Keys.Where(p => p.Player != null && p.Connected)
+            .Select(p => p.Player!.Id).ToHashSet();
+        using var ctx = dbFactory.CreateDbContext();
+        var sleepers = ctx.Players.Where(p => p.Health > 0).ToArray()
+            .Where(p => !onlineIds.Contains(p.Id)).Select(p => new SleepingPlayerData
+            {
+                Id = p.Id,
+                Username = p.Username,
+                Transform = new PlayerTransformData
+                {
+                    PositionX = (float)p.PositionX, PositionY = (float)p.PositionY,
+                    PositionZ = (float)p.PositionZ, RotationX = (float)p.RotationX,
+                    RotationY = (float)p.RotationY
+                }
+            }).ToArray();
+        foreach (var observer in Server.Players.Keys.Where(p => p.Player != null && p.Connected))
+        {
+            var visibleSleepers = sleepers.Where(p => p.Id != observer.Player!.Id && observer.HasTransform &&
+                observer.Stats.Get<int>("Health").Value > 0 && InRange(observer.Transform, p.Transform)).ToArray();
+            var sleeperIds = visibleSleepers.Select(p => p.Id).ToHashSet();
+            foreach (var old in observer.VisibleSleepers.Except(sleeperIds).ToArray())
+                Send(observer, new(SleepingPlayerProtocol.Removal, new SleepingPlayerIdData { Id = old }.Serialize()));
+            foreach (var sleeper in visibleSleepers.Where(p => !observer.VisibleSleepers.Contains(p.Id)))
+                Send(observer, new(SleepingPlayerProtocol.State, sleeper.Serialize()));
+            observer.VisibleSleepers.Clear();
+            observer.VisibleSleepers.UnionWith(sleeperIds);
+            var visible = players.Where(p => p != observer && observer.HasTransform &&
+                observer.Stats.Get<int>("Health").Value > 0 && InRange(observer.Transform, p.Transform))
+                .ToArray();
+            var ids = visible.Select(p => p.Id).ToHashSet();
+            foreach (var old in observer.VisiblePlayers.Except(ids).ToArray())
+                Send(observer, new(3, new PlayerIdData { Id = old }.Serialize()));
+            foreach (var player in visible)
+                Send(observer, new(2, new PlayerStateData
+                {
+                    Id = player.Id,
+                    Username = player.Player!.Username,
+                    Transform = player.Transform
+                }.Serialize()));
+            observer.VisiblePlayers.Clear();
+            observer.VisiblePlayers.UnionWith(ids);
+        }
+    }
+
+    private static bool InRange(PlayerTransformData a, PlayerTransformData b) =>
+        Math.Abs(Math.Floor((double)a.PositionX / WorldSettings.ChunkSize) - Math.Floor((double)b.PositionX / WorldSettings.ChunkSize)) <= WorldSettings.ChunkRange &&
+        Math.Abs(Math.Floor((double)a.PositionY / WorldSettings.ChunkSize) - Math.Floor((double)b.PositionY / WorldSettings.ChunkSize)) <= WorldSettings.ChunkRange &&
+        Math.Abs(Math.Floor((double)a.PositionZ / WorldSettings.ChunkSize) - Math.Floor((double)b.PositionZ / WorldSettings.ChunkSize)) <= WorldSettings.ChunkRange;
+
+    private void Damage(NetworkPlayer player, int amount)
+    {
+        var health = player.Stats.Get<int>("Health");
+        health.Value = Math.Max(0, health.Value - amount);
+        SaveTransform(player);
+        SendHealth(player);
+        if (health.Value == 0) RefreshVisibility();
+    }
+
+    private static void SendHealth(NetworkPlayer player) =>
+        Send(player, new(4, new PlayerHealthData
+        {
+            Health = player.Stats.Get<int>("Health").Value,
+            MaxHealth = player.Stats.Get<int>("MaxHealth").Value
+        }.Serialize()));
+
+    private static void Send(NetworkPlayer player, NetworkPacket packet)
+    {
+        try { player.Stream.SendPacket(packet); }
+        catch (IOException ex) { Console.WriteLine($"Send to player {player.Id} failed: {ex.Message}"); }
+        catch (ObjectDisposedException ex) { Console.WriteLine($"Send to player {player.Id} failed: {ex.Message}"); }
+    }
+
+    private void SaveTransform(NetworkPlayer connection)
+    {
+        using var ctx = dbFactory.CreateDbContext();
+        var player = ctx.Players.Find(connection.Player!.Id)
+            ?? throw new InvalidOperationException("Player no longer exists in the database.");
+        var t = connection.Transform;
+        player.PositionX = t.PositionX;
+        player.PositionY = t.PositionY;
+        player.PositionZ = t.PositionZ;
+        player.RotationX = t.RotationX;
+        player.RotationY = t.RotationY;
+        player.Health = connection.Stats.Get<int>("Health").Value;
+        ctx.SaveChanges();
+        connection.Player = player;
+    }
+
+    public void AcknowledgeCorrection(NetworkPlayer connection, int id)
+    {
+        if (!connection.AwaitingCorrection || id != connection.CorrectionId) return;
+        connection.AwaitingCorrection = false;
+        connection.LastMovementTicks = Stopwatch.GetTimestamp();
+    }
+
+    private static Vector3 Position(PlayerTransformData transform) =>
+        new(transform.PositionX, transform.PositionY, transform.PositionZ);
+
+    private static void ResetMovement(NetworkPlayer connection)
+    {
+        connection.LastMovementTicks = Stopwatch.GetTimestamp();
+        connection.MovementCredit = 0.75;
+        connection.UpCredit = 0.5;
+        connection.DownCredit = 0.5;
+        connection.GroundHeight = connection.Transform.PositionY;
+        connection.FallStartY = connection.Transform.PositionY;
+    }
+}

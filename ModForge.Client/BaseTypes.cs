@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using Microsoft.Xna.Framework;
+using ModForge.Core;
 
 namespace ModForge.Client;
 
@@ -10,6 +11,7 @@ public class GameObject : DrawableGameComponent, ICollection<GameObject>
     public new ModForge Game => (ModForge)base.Game;
     
     public readonly GameObject Parent;
+    public StatCollection Stats { get; } = new();
 
     public int Count => children.Count;
 

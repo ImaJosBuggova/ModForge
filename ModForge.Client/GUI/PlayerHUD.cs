@@ -1,83 +1,135 @@
-
+using System;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
+using ModForge.Client.Items;
 using ModForge.Client.Scenes;
+using ModForge.Core;
+using ModForge.Core.Network;
 
 namespace ModForge.Client.GUI;
 
 public class PlayerHUD(GameScene scene) : DrawableGameComponent(scene.Game)
 {
-    
-    readonly SpriteBatch spriteBatch = new (scene.GraphicsDevice);
+    private SpriteBatch spriteBatch;
+    private SpriteFont font;
+    private const int SlotCount = 10;
+    private const int SlotSize = 48;
+    private const int SlotPadding = 4;
+    private int lastScrollValue;
+    private int selectedSlot;
+    private MouseState previousMouse;
+    private bool respawnRequested;
+    public ItemDefinition SelectedItem => scene.Inventory.ItemAt(selectedSlot);
 
-    Rectangle horizontalRect = new (scene.GraphicsDevice.Viewport.Width / 2 - 8, scene.GraphicsDevice.Viewport.Height / 2 - 1, 16, 2);
-    Rectangle verticalRect = new (scene.GraphicsDevice.Viewport.Width / 2 - 1, scene.GraphicsDevice.Viewport.Height / 2 - 8, 2, 16);
-
-    const int SlotCount = 10;
-    const int SlotSize = 48;
-    const int SlotPadding = 4;
-
-    int scrollValue, lastScrollValue, scrollDelta, selectedSlot;
+    protected override void LoadContent()
+    {
+        spriteBatch = new SpriteBatch(GraphicsDevice);
+        font = Game.Content.Load<SpriteFont>("Orbitron");
+    }
 
     public override void Update(GameTime gameTime)
     {
-        scrollValue = Mouse.GetState().ScrollWheelValue;
-        scrollDelta = lastScrollValue - scrollValue;
-
-        if (scrollDelta > 0) selectedSlot = (selectedSlot + 1) % 10;
-        if (scrollDelta < 0) selectedSlot = (selectedSlot + 9) % 10;
-
-        if (Keyboard.GetState().IsKeyDown(Keys.D1)) selectedSlot = 0;
-
-        lastScrollValue = scrollValue;
+        var mouse = Mouse.GetState();
+        if (scene.Player.IsDead)
+        {
+            if (!respawnRequested && RespawnBounds().Contains(mouse.Position) &&
+                mouse.LeftButton == ButtonState.Released && previousMouse.LeftButton == ButtonState.Pressed)
+            {
+                respawnRequested = Client.TrySend(new NetworkPacket(5, []));
+            }
+        }
+        else if (scene.HasInitialState && !scene.IsPaused && Game.IsActive)
+        {
+            respawnRequested = false;
+            int scrollDelta = lastScrollValue - mouse.ScrollWheelValue;
+            if (scrollDelta > 0) selectedSlot = (selectedSlot + 1) % SlotCount;
+            if (scrollDelta < 0) selectedSlot = (selectedSlot + SlotCount - 1) % SlotCount;
+            var keyboard = Keyboard.GetState();
+            for (int i = 0; i < 9; i++)
+                if (keyboard.IsKeyDown(Keys.D1 + i)) selectedSlot = i;
+            if (keyboard.IsKeyDown(Keys.D0)) selectedSlot = 9;
+            if (scene.InputManager.IsJustPressed("Use") && SelectedItem is { } item)
+            {
+                try { item.Use(scene); }
+                catch (Exception exception)
+                {
+                    Console.WriteLine($"Item '{item.Id}' failed: {exception}");
+                    scene.Chat.AddMessage($"Could not use {item.Name}.");
+                }
+            }
+        }
+        lastScrollValue = mouse.ScrollWheelValue;
+        previousMouse = mouse;
     }
 
     public override void Draw(GameTime gameTime)
     {
+        var texture = Utils.BlankTexture(GraphicsDevice);
+        int width = GraphicsDevice.Viewport.Width;
+        int height = GraphicsDevice.Viewport.Height;
         spriteBatch.Begin();
-
-        // draw hotbar
-        int hotbarWidth = SlotCount * SlotSize + (SlotCount - 1) * SlotPadding;
-
-        Vector2 hotbarPos = new(
-            (GraphicsDevice.Viewport.Width - hotbarWidth) / 2,
-            GraphicsDevice.Viewport.Height - SlotSize - 20
-        );
-
-        for (int i = 0; i < SlotCount; i++)
+        if (scene.Player.IsDead)
         {
-            Vector2 pos = hotbarPos + new Vector2(
-                i * (SlotSize + SlotPadding),
-                0
-            );
-
-            Color color = (i == selectedSlot)
-                ? Color.Yellow
-                : Color.Gray;
-
-            spriteBatch.Draw(
-                Utils.BlankTexture(GraphicsDevice),
-                new Rectangle((int)pos.X, (int)pos.Y, SlotSize, SlotSize),
-                color * 0.8f
-            );
+            spriteBatch.Draw(texture, new Rectangle(0, 0, width, height), Color.Black * 0.75f);
+            DrawCentered("You died", new Vector2(width / 2f, height / 2f - 85), Color.White);
+            var bounds = RespawnBounds();
+            spriteBatch.Draw(texture, bounds, respawnRequested ? Color.Gray : Color.LightGray);
+            DrawCentered(respawnRequested ? "Respawning..." : "Respawn",
+                new Vector2(bounds.Center.X, bounds.Center.Y), Color.Black);
         }
-
-        // draw player health
-        float healthPercent = ((Stat<int>)scene.Player.Stats["Health"]).Value / (float)20;
-
-        Rectangle bg = new Rectangle(20, 20, 200, 20);
-        Rectangle fg = new Rectangle(20, 20, (int)(200 * healthPercent), 20);
-
-        spriteBatch.Draw(Utils.BlankTexture(GraphicsDevice), bg, Color.DarkRed);
-        spriteBatch.Draw(Utils.BlankTexture(GraphicsDevice), fg, Color.Red);
-
-
-        // draw crosshair
-        
-        spriteBatch.Draw(Utils.BlankTexture(GraphicsDevice), horizontalRect, Color.White);
-        spriteBatch.Draw(Utils.BlankTexture(GraphicsDevice), verticalRect, Color.White);
-
+        else
+        {
+            int slotSize = Math.Max(1, Math.Min(SlotSize, (width - (SlotCount - 1) * SlotPadding) / SlotCount));
+            int hotbarWidth = SlotCount * slotSize + (SlotCount - 1) * SlotPadding;
+            int x = (width - hotbarWidth) / 2;
+            int y = height - slotSize - 20;
+            for (int i = 0; i < SlotCount; i++)
+            {
+                int slotX = x + i * (slotSize + SlotPadding);
+                spriteBatch.Draw(texture, new Rectangle(slotX, y, slotSize, slotSize),
+                    (i == selectedSlot ? Color.Gold : Color.DarkGray) * 0.85f);
+                var entry = scene.Inventory.Own?.Slots[i];
+                if (entry != null)
+                {
+                    var item = scene.Inventory.ItemAt(i);
+                    spriteBatch.Draw(texture, new Rectangle(slotX + 3, y + 3, Math.Max(0, slotSize - 6), Math.Max(0, slotSize - 6)), item?.Color ?? Color.DarkSlateGray);
+                    DrawFitted(item?.Icon ?? "?", new Vector2(slotX + slotSize / 2f, y + slotSize / 2f), Math.Max(1, slotSize - 8), Color.White);
+                    if (entry.Count > 1)
+                        DrawFitted(entry.Count.ToString(), new Vector2(slotX + slotSize / 2f, y + slotSize - 8), Math.Max(1, slotSize - 8), Color.White);
+                }
+            }
+            if (SelectedItem is { } selected)
+                DrawFitted(selected.Name, new Vector2(width / 2f, y - 45), Math.Max(1, width - 20), Color.White);
+            int health = scene.Player.Stats.Get<int>("Health").Value;
+            int maxHealth = scene.Player.Stats.Get<int>("MaxHealth").Value;
+            int barWidth = 200;
+            spriteBatch.Draw(texture, new Rectangle(x, y - 25, barWidth, 16), Color.DarkRed);
+            int filled = maxHealth > 0 ? (int)(barWidth * Math.Clamp((float)health / maxHealth, 0, 1)) : 0;
+            spriteBatch.Draw(texture, new Rectangle(x, y - 25, filled, 16), Color.Red);
+            spriteBatch.DrawString(font, $"{health}/{maxHealth}", new Vector2(x + barWidth + 8, y - 27), Color.White);
+            spriteBatch.Draw(texture, new Rectangle(width / 2 - 8, height / 2 - 1, 16, 2), Color.White);
+            spriteBatch.Draw(texture, new Rectangle(width / 2 - 1, height / 2 - 8, 2, 16), Color.White);
+        }
         spriteBatch.End();
+    }
+
+    private Rectangle RespawnBounds() =>
+        new(GraphicsDevice.Viewport.Width / 2 - 120, GraphicsDevice.Viewport.Height / 2, 240, 50);
+
+    private void DrawCentered(string text, Vector2 center, Color color) =>
+        spriteBatch.DrawString(font, text, center - font.MeasureString(text) / 2, color);
+
+    private void DrawFitted(string text, Vector2 center, float width, Color color)
+    {
+        var size = font.MeasureString(text);
+        float scale = Math.Min(1f, width / Math.Max(1f, size.X));
+        spriteBatch.DrawString(font, text, center - size * scale / 2, color, 0, Vector2.Zero, scale, SpriteEffects.None, 0);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) spriteBatch?.Dispose();
+        base.Dispose(disposing);
     }
 }

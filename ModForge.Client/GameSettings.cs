@@ -1,0 +1,112 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text.Json;
+using Microsoft.Xna.Framework.Input;
+
+namespace ModForge.Client;
+
+public class GameSettings
+{
+    public const float DefaultSensitivity = 0.003f;
+    public const float MinSensitivity = 0.0005f;
+    public const float MaxSensitivity = 0.01f;
+    public const string DefaultUsername = "Player";
+    public const int MaxUsernameLength = 24;
+
+    public float MouseSensitivity { get; set; } = DefaultSensitivity;
+    public string Username { get; set; } = DefaultUsername;
+    public Dictionary<string, string> Bindings { get; set; } = new();
+
+    public static GameSettings Current { get; private set; } = new();
+    public static string LastError { get; private set; }
+    private static readonly string SettingsPath = Path.Combine(SettingsDirectory(), "ModForge", "client-settings.json");
+
+    internal static string SettingsDirectory()
+    {
+        string configured = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
+        if (OperatingSystem.IsLinux() && !string.IsNullOrEmpty(configured) && Path.IsPathRooted(configured))
+            return configured;
+        string directory = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        return string.IsNullOrEmpty(directory)
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config") : directory;
+    }
+
+    public static void Load()
+    {
+        try
+        {
+            if (File.Exists(SettingsPath))
+                Current = JsonSerializer.Deserialize<GameSettings>(File.ReadAllText(SettingsPath)) ?? new();
+            Current.MouseSensitivity = float.IsFinite(Current.MouseSensitivity)
+                ? Math.Clamp(Current.MouseSensitivity, MinSensitivity, MaxSensitivity) : DefaultSensitivity;
+            Current.Username = NormalizeUsername(Current.Username);
+            if (Current.Bindings != null)
+            {
+                foreach (var binding in Current.Bindings)
+                {
+                    if (!InputManager.Bindings.ContainsKey(binding.Key) || binding.Value == null) continue;
+                    if (binding.Value.StartsWith("Key:") &&
+                        Enum.TryParse<Keys>(binding.Value[4..], out var key) &&
+                        Enum.IsDefined(key) && key != Keys.None && key != Keys.Escape && key != Keys.Tab && key != Keys.F)
+                        InputManager.Bindings[binding.Key] = key;
+                    else if (binding.Value.StartsWith("Mouse:") &&
+                        Enum.TryParse<MouseButton>(binding.Value[6..], out var button) && Enum.IsDefined(button))
+                        InputManager.Bindings[binding.Key] = button;
+                }
+            }
+            Current.Bindings = new();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
+        {
+            Current = new();
+            LastError = "Could not load settings";
+            Console.WriteLine($"Could not load settings: {exception.Message}");
+        }
+    }
+
+    public static void Save()
+    {
+        Current.Username = NormalizeUsername(Current.Username);
+        Current.Bindings = new();
+        foreach (var binding in InputManager.Bindings)
+            Current.Bindings[binding.Key] = binding.Value is Keys key ? $"Key:{key}" : $"Mouse:{binding.Value}";
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath));
+            File.WriteAllText(SettingsPath, JsonSerializer.Serialize(Current, new JsonSerializerOptions { WriteIndented = true }));
+            LastError = null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            LastError = "Could not save settings";
+            Console.WriteLine($"Could not save settings: {exception.Message}");
+        }
+    }
+
+    public static string NormalizeUsername(string username)
+    {
+        username = username?.Trim();
+        if (string.IsNullOrEmpty(username) || username.Length > MaxUsernameLength)
+            return DefaultUsername;
+        foreach (char character in username)
+            if (char.IsControl(character) || char.IsSurrogate(character))
+                return DefaultUsername;
+        return username;
+    }
+
+    public static void Rebind(string action, object value)
+    {
+        object previous = InputManager.Bindings[action];
+        foreach (var binding in InputManager.Bindings)
+        {
+            if (binding.Key != action && Equals((object)binding.Value, value))
+            {
+                InputManager.Bindings[binding.Key] = previous;
+                break;
+            }
+        }
+        InputManager.Bindings[action] = value;
+        Save();
+    }
+}

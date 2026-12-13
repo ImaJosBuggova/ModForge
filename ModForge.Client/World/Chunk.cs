@@ -14,25 +14,27 @@ public class Chunk : GameObject
     public OctreeNode Octree { get; private set; }
 
     ConcurrentQueue<Block> blockLoadQueue = new();
+    public bool IsReady => blockLoadQueue.IsEmpty;
 
     public Chunk(GameObject parent, byte[] data) : base(parent)
     {
         ChunkData chunkData = new();
         chunkData.Deserialize(data);
 
-        int chunkX = (chunkData.X - 128) * 16;
-        int chunkY = (chunkData.Y - 128) * 16;
-        int chunkZ = (chunkData.Z - 128) * 16;
+        int chunkX = chunkData.X * 16;
+        int chunkY = chunkData.Y * 16;
+        int chunkZ = chunkData.Z * 16;
         
         Vector3 min = new(chunkX, chunkY, chunkZ);
 
         Octree = new OctreeNode(new BoundingBox(min, min + new Vector3(chunkData.Size)));
 
-        var types = chunkData.TypeSet.Select(x => Type.GetType(x)).ToArray();
+        var types = chunkData.TypeSet.Select(ModLoader.ResolveBlockType).ToArray();
 
         foreach(var svrBlock in chunkData.Blocks)
         {
-            var block = (Block)Activator.CreateInstance(types[svrBlock.T], this);
+            var type = svrBlock.T < types.Length ? types[svrBlock.T] : ModLoader.FallbackBlockType;
+            var block = (Block)Activator.CreateInstance(type, this);
             block.Position = new Vector3(chunkX + svrBlock.X, chunkY + svrBlock.Y, chunkZ + svrBlock.Z);
             //block.DrawOrder = 2;
             //block.Initialize();
@@ -47,5 +49,11 @@ public class Chunk : GameObject
             Octree.Insert(block);
         }
         base.Update(gameTime);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) Clear();
+        base.Dispose(disposing);
     }
 }

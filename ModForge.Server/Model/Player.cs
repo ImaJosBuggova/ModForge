@@ -11,6 +11,7 @@ public class Player
     public double PositionZ { get; set; }
     public double RotationX { get; set; }
     public double RotationY { get; set; }
+    public int Health { get; set; } = 20;
 
     public string Username { get; set; } = "";
 

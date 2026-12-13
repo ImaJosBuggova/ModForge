@@ -1,6 +1,10 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using Microsoft.Xna.Framework;
 using ModForge.Client.GUI;
+using ModForge.Client.Player;
+using ModForge.Client.Rendering;
 using ModForge.Client.World;
 using ModForge.Core;
 using ModForge.Core.Network;
@@ -11,39 +15,194 @@ public class GameScene(ModForge modForge) : Scene(modForge)
 {
     public Player.Player Player { get; private set; }
     public PlayerHUD PlayerHUD { get; private set; }
-
     public InputManager InputManager { get; private set; } = new InputManager(modForge);
+    private GameMenu gameMenu;
+    public GameChat Chat { get; private set; }
+    public InventoryController Inventory { get; private set; }
+    public SleepingPlayerManager SleepingPlayers { get; private set; }
+    private SkyRenderer skyRenderer;
+    public WorldTimeTracker WorldTime { get; } = new();
+    public WeatherTracker Weather { get; } = new();
+    public WeatherRenderer WeatherRenderer { get; private set; }
+    public float WorldLight => MathHelper.Lerp(0.18f, 1f, SkyRenderer.Daylight((float)WorldTime.NormalizedTime));
+    public bool IsMenuOpen => gameMenu?.IsOpen ?? false;
+    public bool IsPaused => (gameMenu?.BlocksGameplay ?? false) || (Chat?.BlocksGameplay ?? false) ||
+        (Inventory?.BlocksGameplay ?? false);
+    private readonly Dictionary<int, RemotePlayer> players = new();
+    private readonly Dictionary<(int x, int y, int z), Chunk> chunks = new();
+    private readonly HashSet<(int x, int y, int z)> requestedChunks = new();
+    private readonly HashSet<(int x, int y, int z)> loadedChunks = new();
+    private (int x, int y, int z)? currentChunk;
+    public bool HasInitialState { get; private set; }
 
     public override void Initialize()
     {
         base.Initialize();
-
-        Player = new Player.Player(this);
-        Player.Position = new Vector3(0, 1, 0);
-        PlayerHUD = new PlayerHUD(this);
-        PlayerHUD.DrawOrder = 2;
+        DrawOrder = -100;
+        skyRenderer = new SkyRenderer(GraphicsDevice);
+        Player = new Player.Player(this) { Position = new Vector3(0, 1, 0) };
+        Inventory = new InventoryController(this);
+        Add(Inventory);
+        SleepingPlayers = new SleepingPlayerManager(this) { RequestInspect = Inventory.RequestInspect };
+        PlayerHUD = new PlayerHUD(this) { DrawOrder = 2 };
+        InputManager.UpdateOrder = -20;
         Game.Components.Add(InputManager);
         Add(Player);
         Game.Components.Add(PlayerHUD);
-
-        Client.PacketReceived += (_, packet) =>
-        {
-            if(packet.Code == 0) Console.WriteLine($"[Server] {System.Text.Encoding.UTF8.GetString(packet.Data)}");
-            else if(packet.Code == 1) Add(new Chunk(this, packet.Data));
-        };
-
-        var chunkRange = 1;
-        for(int x = -chunkRange; x <= chunkRange; x++)
-        for(int y = -chunkRange; y <= chunkRange; y++)
-        for(int z = -chunkRange; z <= chunkRange; z++)
-            Client.Stream.SendPacket(new (1, new ChunkRequestData
-            {
-                X = (byte)(x + 128),
-                Y = (byte)(y + 128),
-                Z = (byte)(z + 128)
-            }.Serialize()));
-
+        WeatherRenderer = new WeatherRenderer(this, Camera, Weather);
+        ModLoader.RegisterWeatherEffects(WeatherRenderer);
+        Add(WeatherRenderer);
+        Chat = new GameChat(this);
+        Game.Components.Add(Chat);
+        gameMenu = new GameMenu(this, true);
+        Add(gameMenu);
         Game.IsMouseVisible = false;
         Game.LockMouse = true;
+    }
+
+    public override void Update(GameTime gameTime)
+    {
+        if (!ReferenceEquals(Game.Scene, this)) return;
+        WorldTime.Update(gameTime.ElapsedGameTime.TotalSeconds);
+        while (Client.TryReceive(out var packet))
+        {
+            if (WorldTime.Process(packet)) continue;
+            if (Weather.Process(packet)) continue;
+            if (Inventory.Process(packet) || SleepingPlayers.Process(packet)) continue;
+            if (packet.Code == ChatProtocol.ServerMessage)
+                Chat.AddMessage(System.Text.Encoding.UTF8.GetString(packet.Data));
+            else if (packet.Code == 1)
+            {
+                var data = packet.AsType<ChunkData>();
+                var key = (data.X, data.Y, data.Z);
+                if (requestedChunks.Contains(key) && !chunks.ContainsKey(key))
+                {
+                    var chunk = new Chunk(this, packet.Data);
+                    chunks.Add(key, chunk);
+                    Add(chunk);
+                    loadedChunks.Add(key);
+                }
+            }
+            else if (packet.Code == 2)
+            {
+                var state = packet.AsType<PlayerStateData>();
+                if (players.TryGetValue(state.Id, out var remote)) remote.Apply(state);
+                else
+                {
+                    remote = new RemotePlayer(this, state);
+                    players.Add(state.Id, remote);
+                    Add(remote);
+                }
+            }
+            else if (packet.Code == 3)
+            {
+                var id = packet.AsType<PlayerIdData>().Id;
+                if (players.Remove(id, out var remote)) Remove(remote);
+            }
+            else if (packet.Code == 4)
+            {
+                var health = packet.AsType<PlayerHealthData>();
+                Player.Stats.Get<int>("MaxHealth").Value = health.MaxHealth;
+                Player.Stats.Get<int>("Health").Value = health.Health;
+                Game.IsMouseVisible = Player.IsDead || gameMenu.IsOpen || Inventory.IsOpen;
+                Game.LockMouse = !Game.IsMouseVisible;
+            }
+            else if (packet.Code == 5)
+            {
+                var transform = packet.AsType<PlayerTransformData>();
+                Player.Position = new Vector3(transform.PositionX, transform.PositionY, transform.PositionZ);
+                Player.Physics.Reset();
+                Camera.Rotation = new Quaternion(transform.RotationX, transform.RotationY, 0, 0);
+                currentChunk = null;
+                HasInitialState = true;
+            }
+            else if (packet.Code == 6)
+            {
+                var correction = packet.AsType<MovementCorrectionData>();
+                Player.Position = new Vector3(correction.Transform.PositionX, correction.Transform.PositionY, correction.Transform.PositionZ);
+                Player.Physics.Reset();
+                Camera.Rotation = new Quaternion(correction.Transform.RotationX, correction.Transform.RotationY, 0, 0);
+                currentChunk = null;
+                Client.TrySend(new(6, new PlayerIdData { Id = correction.Id }.Serialize()));
+                Console.WriteLine("Server corrected invalid movement.");
+            }
+        }
+
+        SleepingPlayers.Update();
+        if (!HasInitialState || Player.IsDead) return;
+        UpdateChunks();
+        if (!IsPaused && InputManager.IsJustPressed("Hit"))
+        {
+            var ray = new Ray(Camera.Position, Camera.Forward);
+            float limit = global::ModForge.Client.Player.Player.MaxBlockSelectDistance;
+            foreach (var chunk in chunks.Values)
+                if (chunk.Octree.Raycast(ray, limit, out _, out float distance))
+                    limit = distance;
+            RemotePlayer target = null;
+            foreach (var remote in players.Values)
+            {
+                float? distance = ray.Intersects(remote.Bounds);
+                if (distance.HasValue && distance.Value < limit)
+                {
+                    limit = distance.Value;
+                    target = remote;
+                }
+            }
+            if (target != null)
+            {
+                PlayerNetworkSync.SendTransform(Player.Position, Camera.Rotation);
+                Client.TrySend(new(3, new PlayerIdData { Id = target.Id }.Serialize()));
+            }
+        }
+    }
+
+    public override void Draw(GameTime gameTime)
+    {
+        skyRenderer.Draw(Camera, (float)WorldTime.NormalizedTime);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) skyRenderer?.Dispose();
+        base.Dispose(disposing);
+    }
+
+    public bool IsChunkReady(Vector3 position)
+    {
+        var key = ChunkPosition(position);
+        return loadedChunks.Contains(key) && chunks.TryGetValue(key, out var chunk) && chunk.IsReady;
+    }
+
+    private static (int x, int y, int z) ChunkPosition(Vector3 position) =>
+        ((int)Math.Floor(position.X / WorldSettings.ChunkSize),
+         (int)Math.Floor(position.Y / WorldSettings.ChunkSize),
+         (int)Math.Floor(position.Z / WorldSettings.ChunkSize));
+
+    private void UpdateChunks()
+    {
+        var position = Player.Position;
+        var center = ChunkPosition(position);
+        if (currentChunk == center) return;
+        currentChunk = center;
+        PlayerNetworkSync.SendTransform(position, Camera.Rotation);
+        bool InRange((int x, int y, int z) p) =>
+            Math.Abs((long)p.x - center.Item1) <= WorldSettings.ChunkRange &&
+            Math.Abs((long)p.y - center.Item2) <= WorldSettings.ChunkRange &&
+            Math.Abs((long)p.z - center.Item3) <= WorldSettings.ChunkRange;
+        foreach (var key in chunks.Keys.Where(key => !InRange(key)).ToArray())
+        {
+            Remove(chunks[key]);
+            chunks.Remove(key);
+        }
+        requestedChunks.RemoveWhere(key => !InRange(key));
+        loadedChunks.RemoveWhere(key => !InRange(key));
+        for (int x = -WorldSettings.ChunkRange; x <= WorldSettings.ChunkRange; x++)
+        for (int y = -WorldSettings.ChunkRange; y <= WorldSettings.ChunkRange; y++)
+        for (int z = -WorldSettings.ChunkRange; z <= WorldSettings.ChunkRange; z++)
+        {
+            var key = (center.Item1 + x, center.Item2 + y, center.Item3 + z);
+            if (requestedChunks.Add(key))
+                Client.TrySend(new(1, new ChunkRequestData { X = key.Item1, Y = key.Item2, Z = key.Item3 }.Serialize()));
+        }
     }
 }

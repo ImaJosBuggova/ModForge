@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <RollForward>Major</RollForward>
     <PublishReadyToRun>false</PublishReadyToRun>
     <TieredCompilation>false</TieredCompilation>
@@ -30,4 +30,29 @@
   <ItemGroup>
     <ProjectReference Include="..\ModForge.Core\ModForge.Core.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Remove="Mods/Base/**/*.cs" />
+  </ItemGroup>
+  <Target Name="BuildBaseClientMod" AfterTargets="Build" Condition="'$(BuildBaseMods)' != 'false'">
+    <MSBuild Projects="Mods/Base/Client/Base.Client.csproj" Targets="Restore;Build"
+             RemoveProperties="OutputPath;OutDir"
+             Properties="Configuration=$(Configuration);BuildBaseMods=false;BaseModHostDirectory=$(TargetDir);BaseModOutputDirectory=$(TargetDir)Mods/Base/" />
+  </Target>
+  <Target Name="PublishBaseClientMod" AfterTargets="Publish" Condition="'$(BuildBaseMods)' != 'false'">
+    <ItemGroup>
+      <BaseClientModFiles Include="$(TargetDir)Mods/Base/**/*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(BaseClientModFiles)" DestinationFiles="@(BaseClientModFiles->'$(PublishDir)Mods/Base/%(RecursiveDir)%(Filename)%(Extension)')" />
+  </Target>
+  <Target Name="BuildLocalServer" AfterTargets="Build" Condition="'$(BuildLocalServer)' != 'false'">
+    <MSBuild Projects="../ModForge.Server/ModForge.Server.csproj" Targets="Restore;Build"
+             RemoveProperties="OutputPath;OutDir;BaseModHostDirectory;BaseModOutputDirectory"
+             Properties="Configuration=$(Configuration);BuildBaseMods=true" />
+  </Target>
+  <Target Name="PublishLocalServer" AfterTargets="Publish" Condition="'$(BuildLocalServer)' != 'false'">
+    <ItemGroup>
+      <LocalServerFiles Include="../ModForge.Server/bin/$(Configuration)/net10.0/**/*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(LocalServerFiles)" DestinationFiles="@(LocalServerFiles->'$(PublishDir)LocalServer/%(RecursiveDir)%(Filename)%(Extension)')" />
+  </Target>
 </Project>

@@ -7,10 +7,15 @@ public static class Extensions
 {
     public static void SendPacket(this NetworkStream stream, NetworkPacket packet)
     {
-        stream.WriteByte(packet.Code);
-        stream.Write(BitConverter.GetBytes((ushort)packet.Data.Length), 0, 2);
-        stream.Write(packet.Data, 0, packet.Data.Length);
-        //stream.Write(packet.Value);
+        if (packet.Data.Length > ushort.MaxValue)
+            throw new ArgumentOutOfRangeException(nameof(packet), "Packet data exceeds the protocol size limit.");
+
+        lock (stream)
+        {
+            stream.WriteByte(packet.Code);
+            stream.Write(BitConverter.GetBytes((ushort)packet.Data.Length), 0, 2);
+            stream.Write(packet.Data, 0, packet.Data.Length);
+        }
     }
 
     public static NetworkPacket? HandlePacket(this NetworkStream stream)

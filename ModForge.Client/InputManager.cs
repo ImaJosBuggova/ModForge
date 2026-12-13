@@ -13,14 +13,16 @@ public enum MouseButton
 
 public class InputManager : GameComponent
 {
-    public static readonly Dictionary<string, dynamic> Bindings = new()
+    public static readonly Dictionary<string, dynamic> Bindings = DefaultBindings();
+
+    public static Dictionary<string, dynamic> DefaultBindings() => new()
     {
         {"MoveForward", Keys.W},
         {"MoveLeft", Keys.A},
         {"MoveBackward", Keys.S},
         {"MoveRight", Keys.D},
         {"Jump", Keys.Space},
-        {"Crouch", Keys.LeftShift},
+        {"Sprint", Keys.LeftShift},
 
         {"Hit", MouseButton.Left},
         {"Use", MouseButton.Right},

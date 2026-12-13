@@ -34,6 +34,7 @@ public class ModForge : Game, ICollection<GameObject>
     public ModForge()
     {
         Content.RootDirectory = "Content";
+        GameSettings.Load();
 
         using var manager = new GraphicsDeviceManager(this)
         {
@@ -56,7 +57,7 @@ public class ModForge : Game, ICollection<GameObject>
 
     public void Clear()
     {
-        foreach (var disposable in Components.OfType<IDisposable>())
+        foreach (var disposable in Components.OfType<IDisposable>().ToArray())
             disposable.Dispose();
         
         Components.Clear();

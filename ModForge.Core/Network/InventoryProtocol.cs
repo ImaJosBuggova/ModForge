@@ -1,0 +1,90 @@
+using System.Buffers.Binary;
+using System.Text;
+
+namespace ModForge.Core.Network;
+
+public sealed record InventorySlot(string ItemId, int Count);
+
+public sealed record InventoryState(int PlayerId, bool ReadOnly, InventorySlot?[] Slots);
+
+public static class InventoryProtocol
+{
+    public const byte StateCode = 10;
+    public const byte OperationCode = 10;
+    public const byte InspectCode = 11;
+    public const byte Swap = 1;
+    public const int SlotCount = 30;
+    public const int MaxItemIdBytes = 128;
+    public const int MaxStack = 9999;
+    private static readonly UTF8Encoding Utf8 = new(false, true);
+
+    public static bool IsValidItem(InventorySlot item)
+    {
+        if (item == null || string.IsNullOrWhiteSpace(item.ItemId) || item.ItemId.Any(char.IsControl) ||
+            item.Count < 1 || item.Count > MaxStack) return false;
+        try { return Utf8.GetByteCount(item.ItemId) <= MaxItemIdBytes; }
+        catch (EncoderFallbackException) { return false; }
+    }
+
+    public static byte[] Serialize(InventoryState state)
+    {
+        if (state.PlayerId <= 0 || state.Slots.Length != SlotCount)
+            throw new ArgumentException("Invalid inventory state.", nameof(state));
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream, Utf8, true);
+        writer.Write(state.PlayerId);
+        writer.Write((byte)(state.ReadOnly ? 1 : 0));
+        writer.Write((byte)state.Slots.Count(slot => slot != null));
+        for (int index = 0; index < SlotCount; index++)
+        {
+            var slot = state.Slots[index];
+            if (slot == null) continue;
+            if (!IsValidItem(slot)) throw new ArgumentException("Invalid inventory slot.", nameof(state));
+            byte[] id = Utf8.GetBytes(slot.ItemId);
+            writer.Write((byte)index);
+            writer.Write(slot.Count);
+            writer.Write((byte)id.Length);
+            writer.Write(id);
+        }
+        return stream.ToArray();
+    }
+
+    public static bool TryDeserialize(byte[] data, out InventoryState? state)
+    {
+        state = null;
+        if (data == null || data.Length < 6 || data.Length > 6 + SlotCount * (6 + MaxItemIdBytes)) return false;
+        int playerId = BinaryPrimitives.ReadInt32LittleEndian(data);
+        int readOnly = data[4], count = data[5], offset = 6;
+        if (playerId <= 0 || readOnly > 1 || count > SlotCount) return false;
+        var slots = new InventorySlot?[SlotCount];
+        try
+        {
+            for (int index = 0; index < count; index++)
+            {
+                if (offset + 6 > data.Length) return false;
+                int slot = data[offset++];
+                int quantity = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(offset, 4));
+                offset += 4;
+                int length = data[offset++];
+                if (slot >= SlotCount || slots[slot] != null || quantity < 1 || quantity > MaxStack ||
+                    length < 1 || length > MaxItemIdBytes || offset + length > data.Length) return false;
+                string itemId = Utf8.GetString(data, offset, length);
+                if (string.IsNullOrWhiteSpace(itemId) || itemId.Any(char.IsControl)) return false;
+                slots[slot] = new InventorySlot(itemId, quantity);
+                offset += length;
+            }
+        }
+        catch (DecoderFallbackException) { return false; }
+        if (offset != data.Length) return false;
+        state = new InventoryState(playerId, readOnly == 1, slots);
+        return true;
+    }
+
+    public static byte[] InspectRequest(int playerId)
+    {
+        if (playerId <= 0) throw new ArgumentOutOfRangeException(nameof(playerId));
+        var data = new byte[4];
+        BinaryPrimitives.WriteInt32LittleEndian(data, playerId);
+        return data;
+    }
+}

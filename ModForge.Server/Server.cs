@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Collections.Concurrent;
 using ModForge.Core;
 using ModForge.Core.Network;
 
@@ -8,22 +9,37 @@ namespace ModForge.Server;
 
 public class ServerSettings : AppData
 {
-    public int Port { get; set; }
+    public int Port { get; set; } = 7777;
 }
 
 public static class Server
 {
     public static readonly ServerSettings Settings = AppData.Load<ServerSettings>("settings.json");
     public static event EventHandler<NetworkPacket>? PacketReceived;
-    public static readonly List<NetworkPlayer> Players = [];
+    public static event Action<NetworkPlayer>? PlayerDisconnected;
+    public static readonly ConcurrentDictionary<NetworkPlayer, byte> Players = new();
+    public static readonly object SyncRoot = new();
+    public static WorldClock WorldTime { get; private set; } = null!;
+    public static WorldWeather Weather { get; private set; } = null!;
+    public static ServerCommands Commands { get; private set; } = null!;
+    public static InventoryService Inventory { get; set; } = null!;
+    public static IPAddress BindAddress { get; set; } = IPAddress.Any;
 
     static TcpListener server = new (IPAddress.Any, Settings.Port);
 
+    public static void ConfigureWorld(DirectoryInfo saveDirectory)
+    {
+        WorldTime = new WorldClock(saveDirectory);
+        Weather = new WorldWeather(saveDirectory);
+        Commands = new ServerCommands(saveDirectory);
+    }
+
     public static void Start()
     {
-        server = new (IPAddress.Any, Settings.Port);
+        server = new (BindAddress, Settings.Port);
 
         server.Start();
+        WorldTime.Start();
         new Thread(acceptClients).Start();
 
         Console.WriteLine("Server started");
@@ -31,15 +47,13 @@ public static class Server
         // Server console loop
         while (true)
         {
-            string input = Console.ReadLine() ?? "";
-            if(input.StartsWith('/'))
+            string? input = Console.ReadLine();
+            if (input == null) break;
+            lock (SyncRoot)
             {
-                if (input == "/quit") break;
-            }
-            else if (!string.IsNullOrEmpty(input))
-            {
-                foreach(var np in Players.Where(x => x.Connected))
-                    np.Stream.SendPacket(new (0, Encoding.UTF8.GetBytes(input)));
+                if (input.Trim().Equals("/quit", StringComparison.OrdinalIgnoreCase)) break;
+                if (input.StartsWith('/')) Commands.Execute(input);
+                else if (!string.IsNullOrWhiteSpace(input)) ServerCommands.Broadcast($"[Server] {input.Trim()}");
             }
         }
 
@@ -50,8 +64,12 @@ public static class Server
     {
         server.Stop();
 
-        foreach (var player in Players) player.Client.Close();
-        Players.Clear();
+        lock (SyncRoot)
+        {
+            WorldTime.Stop();
+            foreach (var player in Players.Keys) player.Client.Close();
+            Players.Clear();
+        }
     }
 
     static void acceptClients()
@@ -61,12 +79,20 @@ public static class Server
             try
             {
                 var netPlayer = new NetworkPlayer(server.AcceptTcpClient());
-                Players.Add(netPlayer);
+                Players.TryAdd(netPlayer, 0);
                 new Thread(() => handleClient(netPlayer)) { IsBackground = true }.Start();
             }
             catch (SocketException)
             {
                 // listener stopped -> exit accept loop
+                break;
+            }
+            catch (ObjectDisposedException)
+            {
+                break;
+            }
+            catch (InvalidOperationException)
+            {
                 break;
             }
 
@@ -77,15 +103,28 @@ public static class Server
 
     static void handleClient(NetworkPlayer player)
     {
-        while (player.Connected)
+        try
         {
-            var packet = player.Stream.HandlePacket();
-            if (packet is not NetworkPacket p) break;
-            PacketReceived?.Invoke(player, p);
+            while (player.Connected)
+            {
+                var packet = player.Stream.HandlePacket();
+                if (packet is not NetworkPacket p) break;
+                lock (SyncRoot) PacketReceived?.Invoke(player, p);
+            }
         }
-        
-        Console.WriteLine("Client disconnected");
-        Players.Remove(player);
-        try { player.Client.Close(); } catch { }
+        catch (IOException ex)
+        {
+            Console.WriteLine($"Client connection error: {ex.Message}");
+        }
+        finally
+        {
+            Console.WriteLine("Client disconnected");
+            lock (SyncRoot)
+            {
+                Players.TryRemove(player, out _);
+                PlayerDisconnected?.Invoke(player);
+            }
+            player.Client.Close();
+        }
     }
 }

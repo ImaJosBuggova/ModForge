@@ -1,12 +1,16 @@
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
+using System;
 
 namespace ModForge.Client.GUI
 {
     public class TextInput(GameObject parent) : Object2D(parent)
     {
         public string Text = "";
+        public int MaxLength = int.MaxValue;
+        public Func<char, bool> CharacterAllowed;
+        public event Action<string> TextChanged;
         public SpriteFont Font;
         public Texture2D rect = Utils.BlankTexture(parent.GraphicsDevice);
         public Color TextColor = Color.White;
@@ -22,7 +26,17 @@ namespace ModForge.Client.GUI
         {
             spriteBatch = new SpriteBatch(GraphicsDevice);
             Font = Game.Content.Load<SpriteFont>("Orbitron");
+            Game.Window.TextInput += OnTextInput;
             base.LoadContent();
+        }
+
+        private void OnTextInput(object sender, TextInputEventArgs args)
+        {
+            char character = args.Character;
+            if (!_focused || !Enabled || !Game.IsActive || char.IsControl(character) || char.IsSurrogate(character) ||
+                Text.Length >= MaxLength || (CharacterAllowed != null && !CharacterAllowed(character))) return;
+            Text += character;
+            TextChanged?.Invoke(Text);
         }
 
         public override void Update(GameTime gameTime)
@@ -44,8 +58,12 @@ namespace ModForge.Client.GUI
                 _focused = false;
             }
 
-            if (_focused)
-                HandleKeyboardInput(kb);
+            if (_focused && kb.IsKeyDown(Keys.Back) && _oldKb.IsKeyUp(Keys.Back) && Text.Length > 0)
+            {
+                Text = Text[..^1];
+                TextChanged?.Invoke(Text);
+            }
+            _oldKb = kb;
 
             // caret blinking
             _caretBlinkTimer += gameTime.ElapsedGameTime.TotalSeconds;
@@ -57,76 +75,6 @@ namespace ModForge.Client.GUI
         }
 
         private KeyboardState _oldKb;
-
-        private void HandleKeyboardInput(KeyboardState kb)
-        {
-            foreach (Keys key in kb.GetPressedKeys())
-            {
-                if (_oldKb.IsKeyUp(key))
-                {
-                    // Backspace
-                    if (key == Keys.Back && Text.Length > 0)
-                    {
-                        Text = Text[..^1];
-                    }
-
-                    // Space
-                    else if (key == Keys.Space)
-                    {
-                        Text += " ";
-                    }
-
-                    // Letters + numbers
-                    else
-                    {
-                        char c = ConvertKeyToChar(key, kb);
-                        if (c != '\0')
-                            Text += c;
-                    }
-                }
-            }
-
-            _oldKb = kb;
-        }
-
-       private char ConvertKeyToChar(Keys key, KeyboardState kb)
-        {
-            bool shift = kb.IsKeyDown(Keys.LeftShift) || kb.IsKeyDown(Keys.RightShift);
-        
-            // Letters
-            if (key >= Keys.A && key <= Keys.Z)
-                return shift ? key.ToString()[0] : char.ToLower(key.ToString()[0]);
-        
-            // Numbers (top row)
-            if (key >= Keys.D0 && key <= Keys.D9)
-            {
-                string normal = "0123456789";
-                string shifted = ")!@#$%^&*("; // shift variants
-        
-                int n = key - Keys.D0;
-                return shift ? shifted[n] : normal[n];
-            }
-        
-            // Numpad
-            if (key >= Keys.NumPad0 && key <= Keys.NumPad9)
-                return (char)('0' + (key - Keys.NumPad0));
-
-            // SPECIAL CHARACTERS (OEM)
-            return key switch
-            {
-                Keys.OemPeriod => '.',
-                Keys.OemComma => ',',
-                Keys.OemMinus => shift ? '_' : '-',
-                Keys.OemPlus => shift ? '+' : '=',
-                Keys.OemSemicolon => shift ? ':' : ';',
-                Keys.OemQuotes => shift ? '"' : '\'',
-                Keys.OemQuestion => shift ? '?' : '/',
-                Keys.OemPipe => shift ? '|' : '\\',
-                Keys.OemOpenBrackets => shift ? '{' : '[',
-                Keys.OemCloseBrackets => shift ? '}' : ']',
-                _ => '\0',
-            };
-        }
 
         public override void Draw(GameTime gameTime)
         {
@@ -166,6 +114,16 @@ namespace ModForge.Client.GUI
             sb.Draw(tex, new Rectangle(rect.Left, rect.Bottom - thickness, rect.Width, thickness), color); // bottom
             sb.Draw(tex, new Rectangle(rect.Left, rect.Top, thickness, rect.Height), color); // left
             sb.Draw(tex, new Rectangle(rect.Right - thickness, rect.Top, thickness, rect.Height), color); // right
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                Game.Window.TextInput -= OnTextInput;
+                spriteBatch?.Dispose();
+            }
+            base.Dispose(disposing);
         }
     }
 }

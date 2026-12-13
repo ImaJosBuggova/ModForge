@@ -36,6 +36,7 @@ public abstract class Block : Object3D
         Effect.World = World;
         Effect.View = Game.Scene.Camera.View;
         Effect.Projection = Game.Scene.Camera.Projection;
+        Effect.DiffuseColor = Game.Scene is GameScene scene ? new Vector3(scene.WorldLight) : Vector3.One;
 
         renderer.Draw(Effect);
     }

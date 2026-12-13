@@ -3,7 +3,7 @@ using Microsoft.Xna.Framework.Graphics;
 
 namespace ModForge.Client.Rendering
 {
-    public abstract class ModelRenderer(GraphicsDevice device)
+    public abstract class ModelRenderer(GraphicsDevice device) : System.IDisposable
     {
         protected GraphicsDevice GraphicsDevice = device;
 
@@ -29,6 +29,13 @@ namespace ModForge.Client.Rendering
                     IndexBuffer.IndexCount / 3
                 );
             }
+
+        }
+
+        public void Dispose()
+        {
+            VertexBuffer?.Dispose();
+            IndexBuffer?.Dispose();
         }
     }
 }

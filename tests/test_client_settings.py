@@ -1,0 +1,66 @@
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class ClientSettingsTests(unittest.TestCase):
+    def test_settings_survive_restart_and_bindings_swap(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            project = path / "SettingsCheck.csproj"
+            reference = escape(str(ROOT / "ModForge.Client" / "ModForge.Client.csproj"))
+            project.write_text(f'''<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+  <ItemGroup><ProjectReference Include="{reference}" /></ItemGroup>
+</Project>''')
+            (path / "Program.cs").write_text('''using System;
+using Microsoft.Xna.Framework.Input;
+using ModForge.Client;
+
+GameSettings.Load();
+if (GameSettings.NormalizeUsername("Builder_42") != "Builder_42" ||
+    GameSettings.NormalizeUsername(" Čarobnjak 42 ") != "Čarobnjak 42" ||
+    GameSettings.NormalizeUsername("Player\\n/op Other") != GameSettings.DefaultUsername ||
+    GameSettings.NormalizeUsername("") != GameSettings.DefaultUsername ||
+    GameSettings.NormalizeUsername(new string('a', GameSettings.MaxUsernameLength + 1)) != GameSettings.DefaultUsername)
+    throw new Exception("Invalid username normalization");
+if (args[0] == "write")
+{
+    GameSettings.Rebind("MoveForward", Keys.S);
+    GameSettings.Rebind("Hit", MouseButton.Middle);
+    GameSettings.Current.MouseSensitivity = 0.006f;
+    GameSettings.Current.Username = "Builder_42";
+    GameSettings.Save();
+    if (GameSettings.LastError != null) throw new Exception(GameSettings.LastError);
+}
+else
+{
+    if (InputManager.Bindings["MoveForward"] is not Keys forward || forward != Keys.S ||
+        InputManager.Bindings["MoveBackward"] is not Keys backward || backward != Keys.W ||
+        InputManager.Bindings["Hit"] is not MouseButton hit || hit != MouseButton.Middle ||
+        Math.Abs(GameSettings.Current.MouseSensitivity - 0.006f) > 0.00001f ||
+        GameSettings.Current.Username != "Builder_42")
+        throw new Exception("Settings did not survive restart");
+}
+''')
+            environment = os.environ.copy()
+            config = path / "config"
+            environment["XDG_CONFIG_HOME"] = str(config)
+            subprocess.run(["dotnet", "build", str(project), "-v:q"], check=True, env=environment,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            executable = path / "bin" / "Debug" / "net10.0" / "SettingsCheck.dll"
+            subprocess.run(["dotnet", str(executable), "write"], check=True, env=environment)
+            settings = json.loads((path / "config" / "ModForge" / "client-settings.json").read_text())
+            self.assertEqual(settings["Bindings"]["MoveForward"], "Key:S")
+            self.assertEqual(settings["Username"], "Builder_42")
+            subprocess.run(["dotnet", str(executable), "read"], check=True, env=environment)
+
+
+if __name__ == "__main__":
+    unittest.main()

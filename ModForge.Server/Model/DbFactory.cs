@@ -16,6 +16,37 @@ public class DbFactory : IDbContextFactory<GameContext>
         // Ensure DB/schema exists
         using var ctx = CreateDbContext();
         ctx.Database.EnsureCreated();
+        using var connection = ctx.Database.GetDbConnection();
+        connection.Open();
+        using var transaction = connection.BeginTransaction();
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "PRAGMA table_info(Players)";
+        bool hasHealth = false;
+        using (var reader = command.ExecuteReader())
+            while (reader.Read())
+                if (reader.GetString(1) == "Health") hasHealth = true;
+        if (!hasHealth)
+        {
+            command.CommandText = "ALTER TABLE Players ADD COLUMN Health INTEGER NOT NULL DEFAULT 20";
+            command.ExecuteNonQuery();
+        }
+        command.CommandText = """
+            CREATE TABLE IF NOT EXISTS PlayerInventories (
+                PlayerId INTEGER NOT NULL PRIMARY KEY,
+                FOREIGN KEY (PlayerId) REFERENCES Players (Id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS InventorySlots (
+                PlayerId INTEGER NOT NULL,
+                Slot INTEGER NOT NULL,
+                ItemId TEXT NOT NULL,
+                Count INTEGER NOT NULL,
+                PRIMARY KEY (PlayerId, Slot),
+                FOREIGN KEY (PlayerId) REFERENCES PlayerInventories (PlayerId) ON DELETE CASCADE
+            );
+            """;
+        command.ExecuteNonQuery();
+        transaction.Commit();
     }
 
     public GameContext CreateDbContext()

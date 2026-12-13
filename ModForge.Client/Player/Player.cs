@@ -7,6 +7,7 @@ using Microsoft.Xna.Framework.Input;
 using ModForge.Client.Blocks;
 using ModForge.Client.Scenes;
 using ModForge.Client.World;
+using ModForge.Core;
 
 namespace ModForge.Client.Player;
 
@@ -19,15 +20,10 @@ public class Player(GameScene scene) : Object3D(scene)
     public const float MaxBlockSelectDistance = 5f;
     public Block SelectedBlock { get; private set; }
 
-    float _mouseSensitivity = 0.003f;
-    
     BoundingBoxRenderer boundingBoxRenderer;
     BasicEffect boundingBoxEffect;
 
-    public readonly Dictionary<string, Stat> Stats = new()
-    {
-        { "Health", new Stat<int>(20) }
-    };
+    public bool IsDead => Stats.Get<int>("Health").Value <= 0;
 
     public BoundingBox PlayerBounds
     {
@@ -41,6 +37,8 @@ public class Player(GameScene scene) : Object3D(scene)
 
     public override void Initialize()
     {
+        Stats.Add("Health", 20);
+        Stats.Add("MaxHealth", 20);
         Movement = new PlayerMovement(scene, 5f);
         Physics = new PlayerPhysics(this);
         NetworkSync = new PlayerNetworkSync(this);
@@ -54,12 +52,20 @@ public class Player(GameScene scene) : Object3D(scene)
 
     public override void Update(GameTime gameTime)
     {
+        if (!ReferenceEquals(Game.Scene, scene) || !scene.HasInitialState || IsDead) return;
         float delta = (float)gameTime.ElapsedGameTime.TotalSeconds;
 
         // Movement
-        Vector3 horizontal = Movement.GetHorizontalMovement(delta, scene.Camera.Rotation);
-        Physics.MoveHorizontal(horizontal);
-        Physics.Update(delta);
+        bool worldReady = scene.IsChunkReady(Position);
+        if (worldReady)
+        {
+            if (!scene.IsPaused)
+            {
+                Vector3 horizontal = Movement.GetHorizontalMovement(delta, scene.Camera.Rotation);
+                Physics.MoveHorizontal(horizontal);
+            }
+            Physics.Update(delta);
+        }
 
         // update camera
         var mouse = Mouse.GetState();
@@ -68,27 +74,33 @@ public class Player(GameScene scene) : Object3D(scene)
             GraphicsDevice.Viewport.Height / 2
         );
 
-        Game.Scene.Camera.Position = Position + new Vector3(0, 1.8f, 0);
-        Game.Scene.Camera.Rotation = new Quaternion(MathHelper.Clamp(
-            Game.Scene.Camera.Rotation.X - ((mouse.Y - center.Y) * _mouseSensitivity), -MathHelper.PiOver2 + 0.01f, MathHelper.PiOver2 - 0.01f), 
-            Game.Scene.Camera.Rotation.Y - ((mouse.X - center.X) * _mouseSensitivity), 
-            Game.Scene.Camera.Rotation.Z, 
-            Game.Scene.Camera.Rotation.W
-        );
+        scene.Camera.Position = Position + new Vector3(0, 1.8f, 0);
+        if (!scene.IsPaused)
+            scene.Camera.Rotation = new Quaternion(MathHelper.Clamp(
+                scene.Camera.Rotation.X - ((mouse.Y - center.Y) * GameSettings.Current.MouseSensitivity), -MathHelper.PiOver2 + 0.01f, MathHelper.PiOver2 - 0.01f),
+                scene.Camera.Rotation.Y - ((mouse.X - center.X) * GameSettings.Current.MouseSensitivity),
+                scene.Camera.Rotation.Z,
+                scene.Camera.Rotation.W
+            );
 
         // Networking
         NetworkSync.Update(delta);
+        if (worldReady && Physics.JustLanded)
+        {
+            PlayerNetworkSync.SendTransform(Position, scene.Camera.Rotation);
+            Client.TrySend(new(4, []));
+        }
 
         // update selected block
         try
         {
             SelectedBlock = null;
         
-            Ray ray = new (Game.Scene.Camera.Position, Game.Scene.Camera.Forward);
+            Ray ray = new (scene.Camera.Position, scene.Camera.Forward);
 
             float closest = MaxBlockSelectDistance;
 
-            foreach (var block in Game.Scene.OfType<Chunk>().SelectMany(c => c.OfType<Block>()))
+            foreach (var block in scene.OfType<Chunk>().SelectMany(c => c.OfType<Block>()))
             {
                 float? hit = ray.Intersects(block.BoundingBox);
 
@@ -113,8 +125,8 @@ public class Player(GameScene scene) : Object3D(scene)
         if (SelectedBlock != null)
         {
             boundingBoxEffect.World = SelectedBlock.World;
-            boundingBoxEffect.View = Game.Scene.Camera.View;
-            boundingBoxEffect.Projection = Game.Scene.Camera.Projection;
+            boundingBoxEffect.View = scene.Camera.View;
+            boundingBoxEffect.Projection = scene.Camera.Projection;
             
             boundingBoxRenderer.Draw(boundingBoxEffect);
         }
