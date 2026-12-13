@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Numerics;
 using System.Text;
 using System.Text.Json;
 using ModForge.Core;
@@ -10,6 +11,14 @@ public sealed class ServerCommands
 {
     private readonly string operatorsPath;
     private readonly HashSet<string> operators;
+    private EntityService? entities;
+    private Action<NetworkPlayer, Vector3>? teleport;
+
+    public void RegisterEntities(EntityService service, Action<NetworkPlayer, Vector3> teleportPlayer)
+    {
+        entities = service ?? throw new ArgumentNullException(nameof(service));
+        teleport = teleportPlayer ?? throw new ArgumentNullException(nameof(teleportPlayer));
+    }
 
     public ServerCommands(DirectoryInfo saveDirectory)
     {
@@ -51,6 +60,11 @@ public sealed class ServerCommands
 
     public void Execute(string input, NetworkPlayer? player = null)
     {
+        if (input.Length > ChatProtocol.MaxMessageBytes)
+        {
+            Reply(player, "Command is too long.");
+            return;
+        }
         string commandLine = input.Trim();
         int separator = commandLine.IndexOf(' ');
         string command = (separator < 0 ? commandLine : commandLine[..separator]).ToLowerInvariant();
@@ -67,8 +81,8 @@ public sealed class ServerCommands
             {
                 case "/help" when argument.Length == 0:
                     Reply(player, player == null
-                        ? "Commands: /help, /time get|set, /weather get|set, /give <player> <item> [count], /op <username>, /quit"
-                        : "Commands: /help, /time get|set, /weather get|set, /give [player] <item> [count]");
+                        ? "Commands: /help, /time get|set, /weather get|set, /give <player> <item> [count], /summon sheep x y z, /tp <player> x y z, /op <username>, /quit"
+                        : "Commands: /help, /time get|set, /weather get|set, /give [player] <item> [count], /summon sheep [x y z], /tp <player> x y z");
                     break;
                 case "/time":
                     HandleTime(argument, player);
@@ -78,6 +92,12 @@ public sealed class ServerCommands
                     break;
                 case "/give":
                     HandleGive(argument, player);
+                    break;
+                case "/summon":
+                    HandleSummon(argument, player);
+                    break;
+                case "/tp":
+                    HandleTeleport(argument, player);
                     break;
                 case "/op" when player != null:
                     Reply(player, "Only the server console can grant operator status.");
@@ -98,11 +118,56 @@ public sealed class ServerCommands
                     break;
             }
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Data.Common.DbException)
         {
             Console.Error.WriteLine($"Command failed: {exception.Message}");
             Reply(player, "Command failed: could not save world data.");
         }
+    }
+
+    private void HandleSummon(string argument, NetworkPlayer? player)
+    {
+        string[] parts = argument.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0 || !parts[0].Equals("sheep", StringComparison.OrdinalIgnoreCase))
+        { Reply(player, "Usage: /summon sheep [x y z]"); return; }
+        Vector3 position;
+        if (parts.Length == 1 && player?.Player != null && player.HasTransform)
+            position = new(player.Transform.PositionX, player.Transform.PositionY, player.Transform.PositionZ);
+        else if (!TryPosition(parts[1..], out position))
+        { Reply(player, "Usage: /summon sheep [x y z] (console requires coordinates)"); return; }
+        if (entities == null) { Reply(player, "Entities are unavailable."); return; }
+        if (!entities.SummonSheep(position, out string error)) { Reply(player, error); return; }
+        Reply(player, "Summoned sheep.");
+    }
+
+    private void HandleTeleport(string argument, NetworkPlayer? player)
+    {
+        string[] parts = argument.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        int coordinateCount = parts.Length > 0 && parts[^1].Contains(',') ? 1 : 3;
+        if (parts.Length <= coordinateCount || !TryPosition(parts[^coordinateCount..], out var position))
+        { Reply(player, "Usage: /tp <player> <x y z|x,y,z>"); return; }
+        string username = string.Join(' ', parts[..^coordinateCount]);
+        var target = Server.Players.Keys.FirstOrDefault(candidate => candidate.Connected &&
+            candidate.Player?.Username == username && candidate.HasTransform);
+        if (target == null) { Reply(player, "Player is not online."); return; }
+        if (teleport == null) { Reply(player, "Teleport is unavailable."); return; }
+        teleport(target, position);
+        entities?.RefreshObserver(target);
+        Reply(player, $"Teleported {username}.");
+    }
+
+    private static bool TryPosition(string[] parts, out Vector3 position)
+    {
+        position = default;
+        if (parts.Length == 1) parts = parts[0].Split(',');
+        if (parts.Length != 3 || !float.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out float x) ||
+            !float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float y) ||
+            !float.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out float z) ||
+            !float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(z)) return false;
+        position = new Vector3(Math.Clamp(x, -EntityProtocol.WorldLimit, EntityProtocol.WorldLimit),
+            Math.Clamp(y, -EntityProtocol.WorldLimit, EntityProtocol.WorldLimit),
+            Math.Clamp(z, -EntityProtocol.WorldLimit, EntityProtocol.WorldLimit));
+        return true;
     }
 
     private static void HandleGive(string argument, NetworkPlayer? player)

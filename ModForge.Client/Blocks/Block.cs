@@ -3,6 +3,7 @@ using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using ModForge.Client.Rendering;
 using ModForge.Client.Scenes;
+using ModForge.Core;
 
 namespace ModForge.Client.Blocks;
 
@@ -17,6 +18,7 @@ public interface IChunkBatchedBlock
 public abstract class Block : Object3D
 {
     public BoundingBox BoundingBox { get; private set; }
+    public Stat<int> Health => Stats.Get<int>("Health");
 
     static BlockModelRenderer renderer;
 
@@ -26,6 +28,7 @@ public abstract class Block : Object3D
 
     public Block(GameObject parent) : base(parent)
     {
+        Stats.Add("Health", 20);
         PositionChanged += (s, e) => updateBoundingBox();
         updateBoundingBox();
     }

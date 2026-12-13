@@ -21,8 +21,10 @@ class ChunkStreamingTests(unittest.TestCase):
 using System.Net;
 using System.Net.Sockets;
 using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Graphics;
 using ModForge.Client;
 using ModForge.Client.Scenes;
+using ModForge.Client.World;
 using ModForge.Core;
 using ModForge.Core.Network;
 
@@ -71,12 +73,35 @@ sealed class Check(ModForge.Client.ModForge game, GameScene scene, ConcurrentQue
     private readonly System.Diagnostics.Stopwatch deadline = System.Diagnostics.Stopwatch.StartNew();
     public override void Update(GameTime time)
     {
-        if (deadline.Elapsed.TotalSeconds > 45) throw new Exception($"Streaming timed out after {requests.Count} requests");
+        if (deadline.Elapsed.TotalSeconds > 90) throw new Exception($"Streaming timed out after {requests.Count} requests");
         if (!scene.IsChunkReady(new Vector3(20 * 16 + 8, 24, 20 * 16 + 8))) return;
         var all = requests.ToArray();
         if (all.Length != 41 * 41 * 3 || all[0] != (0, 0, 0))
             throw new Exception($"Unexpected requests: {all.Length}, first {all[0]}");
         if (game.Components.Count > 20) throw new Exception("Empty chunks were added as game components");
+        if (scene.Camera.FarPlane < MathF.Sqrt(2) * (20 * 16 + 15))
+            throw new Exception($"Far plane is too close: {scene.Camera.FarPlane}");
+        var chunk = scene.OfType<Chunk>().Single(chunk => chunk.Octree.Bounds.Min == Vector3.Zero);
+        using var target = new RenderTarget2D(game.GraphicsDevice, 128, 128, false, SurfaceFormat.Color, DepthFormat.Depth24);
+        var oldTargets = game.GraphicsDevice.GetRenderTargets();
+        scene.Camera.AspectRatio = 1;
+        scene.Camera.Rotation = Quaternion.Identity;
+        scene.Camera.FieldOfView = 0.01f;
+        foreach (float distance in new[] { 10f, 400f })
+        {
+            scene.Camera.Position = new Vector3(0, 0, distance);
+            scene.ViewFrustum.Matrix = scene.Camera.View * scene.Camera.Projection;
+            game.GraphicsDevice.SetRenderTarget(target);
+            game.GraphicsDevice.Clear(Color.Magenta);
+            game.GraphicsDevice.DepthStencilState = DepthStencilState.Default;
+            game.GraphicsDevice.RasterizerState = RasterizerState.CullCounterClockwise;
+            chunk.Draw(time);
+            var pixels = new Color[128 * 128];
+            target.GetData(pixels);
+            if (!pixels.Any(pixel => pixel != Color.Magenta))
+                throw new Exception($"Chunk did not render at distance {distance}");
+        }
+        game.GraphicsDevice.SetRenderTargets(oldTargets);
         game.Exit();
     }
 }
@@ -84,7 +109,7 @@ sealed class Check(ModForge.Client.ModForge game, GameScene scene, ConcurrentQue
             environment = os.environ.copy()
             environment.update(SDL_VIDEODRIVER="offscreen", SDL_AUDIODRIVER="dummy", XDG_CONFIG_HOME=str(path / "config"))
             result = subprocess.run(["dotnet", "run", "--project", str(path / "Probe.csproj")],
-                                    cwd=ROOT, env=environment, capture_output=True, text=True, timeout=90)
+                                    cwd=ROOT, env=environment, capture_output=True, text=True, timeout=150)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 

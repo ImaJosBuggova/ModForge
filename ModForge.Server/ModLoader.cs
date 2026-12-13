@@ -5,6 +5,7 @@ namespace ModForge.Server;
 public static class ModLoader
 {
     private static readonly List<Assembly> assemblies = [typeof(WorldGen).Assembly];
+    public static IReadOnlyList<Assembly> LoadedAssemblies => assemblies.AsReadOnly();
 
     public static void LoadMods()
     {

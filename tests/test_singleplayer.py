@@ -139,6 +139,12 @@ sealed class SceneCheck(ModForge.Client.ModForge game, GameScene scene, Singlepl
     private bool inventoryTested;
     private int distanceStage;
     private bool testedChunkMesh;
+    private int blockStage;
+    private Vector3 placedPosition;
+    private Quaternion beforeBlockRotation;
+    private int previousBlockHealth = 20;
+    private bool waitingForBlockHealth;
+    private readonly System.Diagnostics.Stopwatch miningClock = new();
     private bool sleeperCreated;
     private TcpClient combatTarget;
     private int combatStep;
@@ -150,7 +156,7 @@ sealed class SceneCheck(ModForge.Client.ModForge game, GameScene scene, Singlepl
     private TcpClient returningPlayer;
     public override void Update(GameTime gameTime)
     {
-        if (deadline.Elapsed.TotalSeconds > 40) throw new Exception($"Game scene timed out: combat={combatStep}, health={targetHealth}, sleeper={sleeperCreated}, inspect={inspectRequested}");
+        if (deadline.Elapsed.TotalSeconds > 75) throw new Exception($"Game scene timed out: block={blockStage}, placed={placedPosition}, blockHealth={previousBlockHealth}, selected={scene.Player.SelectedBlock?.Position}, count={scene.Inventory.Own?.Slots[6]?.Count}, combat={combatStep}, health={targetHealth}, sleeper={sleeperCreated}, inspect={inspectRequested}");
         if (scene.HasInitialState && scene.WorldTime.HasTime && scene.IsChunkReady(scene.Player.Position))
         {
             if (distanceStage < 5)
@@ -221,6 +227,59 @@ sealed class SceneCheck(ModForge.Client.ModForge game, GameScene scene, Singlepl
                 scene.Camera.Rotation = cameraRotation;
                 scene.ViewFrustum.Matrix = scene.Camera.View * scene.Camera.Projection;
                 testedChunkMesh = true;
+                return;
+            }
+            if (blockStage < 3)
+            {
+                if (scene.Inventory.Own == null) return;
+                var combat = typeof(GameScene).GetMethod("HandleCombatInput", BindingFlags.NonPublic | BindingFlags.Instance);
+                if (blockStage == 0)
+                {
+                    int slot = Array.FindIndex(scene.Inventory.Own.Slots, 0, 10,
+                        item => item?.ItemId == "ModForge.Client.Mods.Base.DirtBlock");
+                    if (slot < 0) throw new Exception("Starter block missing");
+                    typeof(PlayerHUD).GetField("selectedSlot", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(scene.PlayerHUD, slot);
+                    beforeBlockRotation = scene.Camera.Rotation;
+                    scene.Camera.Rotation = new Quaternion(-0.75f, 0, 0, 0);
+                    scene.Player.Update(new GameTime(gameTime.TotalGameTime, TimeSpan.Zero));
+                    if (scene.Player.SelectedBlock == null) return;
+                    placedPosition = scene.Player.SelectedBlock.Position + Vector3.Up;
+                    combat.Invoke(scene, new object[] { false, true });
+                    blockStage = 1;
+                    return;
+                }
+                var placed = scene.OfType<Chunk>().SelectMany(chunk => chunk.OfType<Block>())
+                    .FirstOrDefault(block => block.Position == placedPosition);
+                if (blockStage == 1)
+                {
+                    if (placed == null || scene.Inventory.Own.Slots[6]?.Count != 19) return;
+                    if (placed.Health.Value != 20) throw new Exception("New block health is incorrect");
+                    miningClock.Restart();
+                    blockStage = 2;
+                    return;
+                }
+                if (placed == null)
+                {
+                    if (scene.Inventory.Own.Slots[6]?.Count != 20) return;
+                    scene.Camera.Rotation = beforeBlockRotation;
+                    blockStage = 3;
+                    return;
+                }
+                if (placed.Health.Value < previousBlockHealth)
+                {
+                    previousBlockHealth = placed.Health.Value;
+                    waitingForBlockHealth = false;
+                }
+                if (waitingForBlockHealth && miningClock.Elapsed.TotalSeconds >= 1.5)
+                    waitingForBlockHealth = false;
+                if (!waitingForBlockHealth && miningClock.Elapsed.TotalSeconds >= 0.2)
+                {
+                    scene.Player.Update(new GameTime(gameTime.TotalGameTime, TimeSpan.Zero));
+                    if (scene.Player.SelectedBlock?.Position != placedPosition) throw new Exception("Placed block is not selectable");
+                    combat.Invoke(scene, new object[] { true, false });
+                    miningClock.Restart();
+                    waitingForBlockHealth = true;
+                }
                 return;
             }
             if (!inventoryTested)
@@ -493,7 +552,7 @@ sealed class ExitCheck(ModForge.Client.ModForge game) : GameComponent(game)
             client_mod = ROOT / "ModForge.Client" / "bin" / "Debug" / "net10.0" / "Mods" / "Base"
             shutil.copytree(client_mod, output / "Mods" / "Base")
             result = subprocess.run(["dotnet", str(output / "BundledCheck.dll"), str(save.parent)],
-                                    cwd=directory, env=environment, capture_output=True, text=True, timeout=60)
+                                    cwd=directory, env=environment, capture_output=True, text=True, timeout=100)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertTrue((save / "data.db").exists())
             self.assertTrue((save / "world-time.json").exists())

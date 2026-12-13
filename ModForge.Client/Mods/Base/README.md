@@ -76,3 +76,11 @@ changes or forged packets are not authoritative item behavior.
 Trusted server mods can use `Server.Inventory.SetSlot` or `Server.Inventory.Give`
 to grant items. Client-side item use callbacks are not authoritative; meaningful
 world-changing effects require separate server-side validation.
+
+## Placeable Blocks
+
+Concrete client `Block` classes are discovered as inventory items. A server mod
+can make one placeable by adding a parameterless `ModBlock` subclass whose
+`BlockType` is the client class's full name. Override `MaxHealth` to change the
+default of 20. Both client and server mods must be installed. Existing Base dirt,
+grass and stone definitions follow this pattern.

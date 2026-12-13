@@ -114,7 +114,7 @@ class SleepingPlayerTests(ServerFixture):
 
     def test_living_offline_only_and_chunk_range_changes(self):
         self.seed("Observer", 15.8, 0.6, 0)
-        self.seed("Far", 32, 0.6, 0, yaw=1.25)
+        self.seed("Far", 48, 0.6, 0, yaw=1.25)
         self.seed("Dead", 16, 0.6, 0, health=0)
         self.seed("Nearby", 15, 0.6, 0)
         observer, _, _ = self.connect("Observer")

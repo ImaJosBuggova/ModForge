@@ -35,11 +35,11 @@ using var peer = listener.AcceptTcpClient();
 using var game = new ModForge.Client.ModForge();
 game.Scene = new GameScene(game);
 game.Components.Add(new SingleplayerSessionControls(game, null));
-game.Components.Add(new ExitCheck(game));
+game.Components.Add(new ExitCheck(game, listener));
 game.Run();
 if (Client.IsConnected) throw new Exception("Client is still connected");
 
-sealed class ExitCheck(ModForge.Client.ModForge game) : GameComponent(game)
+sealed class ExitCheck(ModForge.Client.ModForge game, TcpListener listener) : GameComponent(game)
 {
     private int frames;
     public override void Update(GameTime time)
@@ -82,6 +82,16 @@ sealed class ExitCheck(ModForge.Client.ModForge game) : GameComponent(game)
         if (GameSettings.Current.RenderDistance != 20) throw new Exception("Render distance exceeded maximum");
         Click(175, 589);
         if (GameSettings.Current.RenderDistance != 2) throw new Exception("Reset did not restore render distance");
+        Client.Connect("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port, "Tester");
+        using var secondPeer = listener.AcceptTcpClient();
+        game.Scene = new GameScene(game);
+        var disconnectedControls = new SingleplayerSessionControls(game, null);
+        game.Components.Add(disconnectedControls);
+        Client.Disconnect();
+        disconnectedControls.Update(time);
+        if (game.Scene is not MultiplayerScene ||
+            !game.Components.OfType<GUIText>().Any(text => text.Text == "Disconnected from server."))
+            throw new Exception("Unexpected multiplayer disconnect message or scene");
         game.Components.Add(new Finish(game));
     }
 }

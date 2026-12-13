@@ -70,6 +70,8 @@ public class PlayerHUD(GameScene scene) : DrawableGameComponent(scene.Game)
         int width = GraphicsDevice.Viewport.Width;
         int height = GraphicsDevice.Viewport.Height;
         spriteBatch.Begin();
+        if (scene.VisualFeedback.LocalHitRemaining > 0)
+            spriteBatch.Draw(texture, new Rectangle(0, 0, width, height), Color.Red * (scene.VisualFeedback.LocalHitRemaining / 0.3f * 0.25f));
         if (scene.Player.IsDead)
         {
             spriteBatch.Draw(texture, new Rectangle(0, 0, width, height), Color.Black * 0.75f);

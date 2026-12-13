@@ -15,12 +15,16 @@ public class NetworkPlayer(TcpClient client)
     public bool Connected => Client.Connected;
     public bool HasTransform { get; set; }
     public PlayerTransformData Transform { get; set; } = new();
+    public int RenderDistance { get; internal set; } = WorldSettings.MinRenderDistance;
+    public byte SelectedHotbarSlot { get; internal set; }
+    public string HeldItemId { get; internal set; } = "";
     public HashSet<int> VisiblePlayers { get; } = [];
     public HashSet<int> VisibleSleepers { get; } = [];
     public StatCollection Stats { get; } = CreateStats();
     public float FallStartY { get; set; }
     public DateTime LastAttackUtc { get; set; } = DateTime.MinValue;
     public long LastMovementTicks { get; set; }
+    public long LastMineTicks { get; set; }
     public double MovementCredit { get; set; } = 0.75;
     public double UpCredit { get; set; } = 0.5;
     public double DownCredit { get; set; } = 0.5;

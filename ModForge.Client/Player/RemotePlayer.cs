@@ -15,7 +15,9 @@ public sealed class RemotePlayer(GameScene scene, PlayerStateData state, bool sl
     private float yaw;
     private float pitch;
     private float walkPhase;
+    private float hitRemaining;
     private bool moving;
+    private string heldItemId = "";
     public int Id { get; } = state.Id;
     public string Username { get; } = state.Username;
     public BoundingBox Bounds => new(Position + new Vector3(-0.3f, 0, -0.3f),
@@ -34,13 +36,17 @@ public sealed class RemotePlayer(GameScene scene, PlayerStateData state, bool sl
         target = new Vector3(t.PositionX, t.PositionY, t.PositionZ);
         yaw = t.RotationY;
         pitch = t.RotationX;
+        heldItemId = data.HeldItemId;
         if (immediate) Position = target;
     }
 
+    public void ShowHit() => hitRemaining = 0.3f;
+
     public override void Update(GameTime gameTime)
     {
-        if (sleeping) return;
         float delta = (float)gameTime.ElapsedGameTime.TotalSeconds;
+        hitRemaining = Math.Max(0, hitRemaining - delta);
+        if (sleeping) return;
         var previous = Position;
         Position = Vector3.Lerp(Position, target, MathHelper.Clamp(delta * 12f, 0, 1));
         moving = Vector3.DistanceSquared(previous, Position) > 0.000001f;
@@ -67,12 +73,31 @@ public sealed class RemotePlayer(GameScene scene, PlayerStateData state, bool sl
         var eyeSize = sleeping ? new Vector3(0.1f, 0.02f, 0.02f) : new Vector3(0.08f, 0.08f, 0.02f);
         Part(eyeSize, new(-0.12f, 0.04f, -0.255f), Color.Black, Matrix.Identity, head);
         Part(eyeSize, new(0.12f, 0.04f, -0.255f), Color.Black, Matrix.Identity, head);
+        if (!sleeping && !string.IsNullOrEmpty(heldItemId))
+        {
+            var hand = Matrix.CreateRotationX(swing + pitch * 0.4f) *
+                Matrix.CreateTranslation(-0.42f, 0.7f, -0.14f) * body;
+            if (heldItemId == CombatProtocol.Sword)
+            {
+                Part(new(0.1f, 0.3f, 0.1f), new(0, 0.12f, 0), new Color(99, 69, 45), Matrix.Identity, hand);
+                Part(new(0.32f, 0.07f, 0.12f), new(0, 0.3f, 0), new Color(102, 110, 117), Matrix.Identity, hand);
+                Part(new(0.14f, 0.6f, 0.08f), new(0, 0.62f, 0), new Color(198, 208, 211), Matrix.Identity, hand);
+            }
+            else if (heldItemId == CombatProtocol.Bow)
+            {
+                Part(new(0.09f, 0.65f, 0.1f), new(0, 0.3f, 0), new Color(139, 94, 55), Matrix.Identity, hand);
+                Part(new(0.08f, 0.3f, 0.09f), new(-0.05f, 0.72f, 0), new Color(139, 94, 55), Matrix.CreateRotationZ(-0.3f), hand);
+                Part(new(0.025f, 0.9f, 0.025f), new(-0.17f, 0.35f, 0), new Color(220, 216, 199), Matrix.Identity, hand);
+            }
+            else
+                Part(new(0.24f, 0.24f, 0.24f), new(0, 0.1f, 0), Color.LightGray, Matrix.Identity, hand);
+        }
         GraphicsDevice.DepthStencilState = previousDepth;
     }
 
     private void Part(Vector3 scale, Vector3 offset, Color color, Matrix rotation, Matrix parent)
     {
-        effect.DiffuseColor = color.ToVector3() * scene.WorldLight;
+        effect.DiffuseColor = Color.Lerp(color, Color.Red, hitRemaining > 0 ? 0.75f : 0f).ToVector3() * scene.WorldLight;
         effect.World = Matrix.CreateScale(scale) * rotation * Matrix.CreateTranslation(offset) * parent;
         renderer.Draw(effect);
     }

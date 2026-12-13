@@ -24,6 +24,9 @@ public class GameScene(ModForge modForge) : Scene(modForge)
     private SkyRenderer skyRenderer;
     private FirstPersonHand hand;
     private ArrowEffects arrowEffects;
+    public PlayerVisualFeedback VisualFeedback { get; } = new();
+    public SheepManager Sheep { get; private set; }
+    private int sentRenderDistance;
     public WorldTimeTracker WorldTime { get; } = new();
     public BoundingFrustum ViewFrustum { get; } = new(Matrix.Identity);
     public BasicEffect ChunkEffect { get; private set; }
@@ -42,6 +45,7 @@ public class GameScene(ModForge modForge) : Scene(modForge)
     private const int MaxInFlightChunks = 8;
     private const double ChunkRequestTimeout = 15;
     private double chunkClock;
+    private double miningTimer;
     private int currentRenderDistance;
     private (int x, int y, int z)? currentChunk;
     public bool HasInitialState { get; private set; }
@@ -56,6 +60,7 @@ public class GameScene(ModForge modForge) : Scene(modForge)
         Inventory = new InventoryController(this);
         Add(Inventory);
         SleepingPlayers = new SleepingPlayerManager(this) { RequestInspect = Inventory.RequestInspect };
+        Sheep = new SheepManager(this);
         PlayerHUD = new PlayerHUD(this) { DrawOrder = 3, UpdateOrder = -5 };
         InputManager.UpdateOrder = -20;
         Game.Components.Add(InputManager);
@@ -80,12 +85,15 @@ public class GameScene(ModForge modForge) : Scene(modForge)
     {
         if (!ReferenceEquals(Game.Scene, this)) return;
         WorldTime.Update(gameTime.ElapsedGameTime.TotalSeconds);
+        VisualFeedback.Update((float)gameTime.ElapsedGameTime.TotalSeconds);
         while (Client.TryReceive(out var packet))
         {
             if (WorldTime.Process(packet)) continue;
             if (Weather.Process(packet)) continue;
             if (arrowEffects.Process(packet)) continue;
+            if (VisualFeedback.Process(packet, players) || Sheep.Process(packet)) continue;
             if (Inventory.Process(packet) || SleepingPlayers.Process(packet)) continue;
+            if (BlockInteractionController.Process(packet, ApplyBlockUpdate)) continue;
             if (packet.Code == ChatProtocol.ServerMessage)
                 Chat.AddMessage(System.Text.Encoding.UTF8.GetString(packet.Data));
             else if (packet.Code == 1)
@@ -101,6 +109,8 @@ public class GameScene(ModForge modForge) : Scene(modForge)
                     else Add(chunk);
                     loadedChunks.Add(key);
                 }
+                else if (!requestedChunks.Contains(key))
+                    Client.TrySend(new(BlockInteractionProtocol.UnloadCode, new ChunkRequestData { X = key.X, Y = key.Y, Z = key.Z }.Serialize()));
             }
             else if (packet.Code == 2)
             {
@@ -149,9 +159,28 @@ public class GameScene(ModForge modForge) : Scene(modForge)
 
         SleepingPlayers.Update();
         if (!HasInitialState || Player.IsDead) return;
+        int renderDistance = Math.Clamp(GameSettings.Current.RenderDistance, WorldSettings.MinRenderDistance, WorldSettings.MaxRenderDistance);
+        if (sentRenderDistance != renderDistance && Client.TrySend(new(15, [(byte)renderDistance])))
+            sentRenderDistance = renderDistance;
+        VisualFeedback.UpdateSelectedSlot(PlayerHUD.SelectedSlot);
         UpdateChunks(gameTime.ElapsedGameTime.TotalSeconds);
         if (!IsPaused && Game.IsActive && Inventory.Own != null)
-            HandleCombatInput(InputManager.IsJustPressed("Hit"), InputManager.IsJustPressed("Use"));
+        {
+            bool hit = InputManager.IsJustPressed("Hit");
+            HandleCombatInput(hit, InputManager.IsJustPressed("Use"));
+            if (hit || !InputManager.IsPressed("Hit")) miningTimer = 0;
+            else if (Inventory.Own.Slots[PlayerHUD.SelectedSlot]?.ItemId != CombatProtocol.Bow)
+            {
+                miningTimer += Math.Max(0, gameTime.ElapsedGameTime.TotalSeconds);
+                if (miningTimer >= 0.2)
+                {
+                    miningTimer = 0;
+                    if (BlockInteractionController.HandleInput(this, true, false, TargetPlayer(CombatProtocol.MeleeRange) != null))
+                        hand.Swing();
+                }
+            }
+        }
+        else miningTimer = 0;
     }
 
     internal void HandleCombatInput(bool hit, bool use)
@@ -160,15 +189,21 @@ public class GameScene(ModForge modForge) : Scene(modForge)
         {
             int slot = PlayerHUD.SelectedSlot;
             var held = Inventory.Own.Slots[slot];
+            bool bow = held?.ItemId == CombatProtocol.Bow;
+            var aimedPlayer = TargetPlayer(bow && hit ? CombatProtocol.BowRange : CombatProtocol.MeleeRange);
+            if (BlockInteractionController.HandleInput(this, hit && !bow, use, aimedPlayer != null))
+            {
+                if (hit) hand.Swing();
+                return;
+            }
             if (hit)
             {
                 hand.Swing();
-                bool bow = held?.ItemId == CombatProtocol.Bow;
                 if (bow && !Inventory.Own.Slots.Any(item => item?.ItemId == CombatProtocol.Arrow))
                     Chat.AddMessage("No arrows.");
                 else
                 {
-                    var target = TargetPlayer(bow ? CombatProtocol.BowRange : CombatProtocol.MeleeRange);
+                    var target = aimedPlayer;
                     if (target != null || bow)
                     {
                         PlayerNetworkSync.SendTransform(Player.Position, Camera.Rotation);
@@ -179,7 +214,7 @@ public class GameScene(ModForge modForge) : Scene(modForge)
             }
             else if (held == null && use)
             {
-                var target = TargetPlayer(CombatProtocol.MeleeRange);
+                var target = aimedPlayer;
                 if (target != null)
                 {
                     PlayerNetworkSync.SendTransform(Player.Position, Camera.Rotation);
@@ -190,6 +225,12 @@ public class GameScene(ModForge modForge) : Scene(modForge)
     }
 
     internal bool TryGetRemotePlayer(int id, out RemotePlayer player) => players.TryGetValue(id, out player);
+
+    private void ApplyBlockUpdate(BlockInteractionUpdate update)
+    {
+        var key = ChunkPosition(new Vector3(update.X, update.Y, update.Z));
+        if (chunks.TryGetValue(key, out var chunk)) chunk.ApplyUpdate(update);
+    }
 
     private RemotePlayer TargetPlayer(float range)
     {
@@ -255,11 +296,14 @@ public class GameScene(ModForge modForge) : Scene(modForge)
             PlayerNetworkSync.SendTransform(position, Camera.Rotation);
             foreach (var key in chunks.Keys.Where(key => !InRange(key)).ToArray())
             {
+                Client.TrySend(new(BlockInteractionProtocol.UnloadCode, new ChunkRequestData { X = key.x, Y = key.y, Z = key.z }.Serialize()));
                 Remove(chunks[key]);
                 chunks.Remove(key);
             }
             requestedChunks.RemoveWhere(key => !InRange(key));
             loadedChunks.RemoveWhere(key => !InRange(key));
+            foreach (var key in inFlightChunks.Keys.Where(key => !InRange(key)).ToArray())
+                inFlightChunks.Remove(key);
             foreach (var key in inFlightChunks.Keys.Where(InRange)) requestedChunks.Add(key);
             var candidates = new List<(int x, int y, int z)>();
             for (int x = -radius; x <= radius; x++)

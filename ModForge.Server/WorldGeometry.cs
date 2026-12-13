@@ -10,6 +10,15 @@ public sealed class WorldGeometry(DbFactory dbFactory, WorldGen worldGen)
     private readonly Dictionary<(int, int, int), HashSet<(int, int, int)>> cache = new();
     private readonly Queue<(int, int, int)> order = new();
 
+    public void Invalidate(int x, int y, int z)
+    {
+        var key = (x, y, z);
+        if (!cache.Remove(key)) return;
+        var remaining = order.Where(value => value != key).ToArray();
+        order.Clear();
+        foreach (var value in remaining) order.Enqueue(value);
+    }
+
     private bool IsSolid(int x, int y, int z)
     {
         int size = WorldSettings.ChunkSize;

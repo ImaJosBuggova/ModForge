@@ -130,6 +130,14 @@ ga javnom internetu.
   trenutačno na serveru, dok je let strijele vizualni prikaz. Novi igrači dobivaju
   opremu pri stvaranju inventara; u postojećem svijetu operator je može dodati
   naredbama `/give base:sword`, `/give base:bow` i `/give base:arrow 20`.
+- Blok u hotbaru postavlja se desnim klikom na postojeći blok; držanje lijevog
+  klika postupno ga lomi. Zdravlje bloka i promjene svijeta sprema server, a
+  slomljeni registrirani blok dodaje se u inventar ako ima mjesta. Novi igrači
+  dobivaju 20 blokova zemlje.
+- Odabrani item vidi se u ruci drugih igrača, a pogođeni igrač nakratko pocrveni.
+  Udaljenost prikaza iz postavki vrijedi i za igrače i ovce. Operator može
+  koristiti `/summon sheep` ili `/summon sheep 1 2 3` te teleportirati aktivnog
+  igrača naredbom `/tp <ime> 1,2,3`.
   Odaberi ih brojkama ili kotačićem i upotrijebi desnim klikom. Tab otvara
   inventar od 30 slotova; klikom na dva slota itemi se premještaju ili
   zamjenjuju. Sadržaj čuva server. Operator može dodati item naredbom
@@ -166,7 +174,7 @@ ga javnom internetu.
 Ograničenja: istodobne prijave s istim korisničkim imenom odbijaju se, ali imena
 nisu zaštićena lozinkom. Operator je vezan uz ime, a ne autentificirani račun,
 pa drugi korisnik može preuzeti ovlasti prijavom pod tim imenom kada je slobodno.
-Koristi operatore samo na pouzdanoj mreži. Mods gumb, skupljanje i izrada itema,
+Koristi operatore samo na pouzdanoj mreži. Mods gumb, izrada itema,
 te uređivanje tuđeg inventara još nisu implementirani. Server ne simulira gravitaciju autoritativno:
 klijent i dalje šalje pozicije, pa provjere ne sprečavaju sve oblike varanja,
 poput zadržavanja u zraku. Mrežna tolerancija ne može jamčiti odsutnost korekcija

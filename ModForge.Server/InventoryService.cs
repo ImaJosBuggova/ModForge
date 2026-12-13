@@ -10,10 +10,12 @@ namespace ModForge.Server;
 
 public sealed class InventoryService(DbFactory dbFactory, WorldGeometry geometry)
 {
+    public event Action<NetworkPlayer>? InventoryChanged;
     private static readonly InventorySlot[] StarterItems =
     [
         new("base:survey", 1), new("base:clock", 1), new("base:signal", 1),
-        new(CombatProtocol.Sword, 1), new(CombatProtocol.Bow, 1), new(CombatProtocol.Arrow, 20)
+        new(CombatProtocol.Sword, 1), new(CombatProtocol.Bow, 1), new(CombatProtocol.Arrow, 20),
+        new("ModForge.Client.Mods.Base.DirtBlock", 20)
     ];
 
     public void SendInitial(NetworkPlayer player)
@@ -244,10 +246,11 @@ public sealed class InventoryService(DbFactory dbFactory, WorldGeometry geometry
         command.Parameters.Add(parameter);
     }
 
-    private static void Send(NetworkPlayer player, InventoryState state)
+    private void Send(NetworkPlayer player, InventoryState state)
     {
         try { player.Stream.SendPacket(new NetworkPacket(InventoryProtocol.StateCode, InventoryProtocol.Serialize(state))); }
         catch (IOException) { }
         catch (ObjectDisposedException) { }
+        if (!state.ReadOnly) InventoryChanged?.Invoke(player);
     }
 }

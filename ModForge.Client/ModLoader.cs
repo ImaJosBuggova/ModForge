@@ -75,6 +75,7 @@ public static class ModLoader
                 Console.WriteLine($"Failed to register item {type.FullName}: {exception.Message}");
             }
         }
+        BlockItems.Register(registry);
         return registry;
     }
 

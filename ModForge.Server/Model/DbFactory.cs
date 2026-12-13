@@ -31,6 +31,16 @@ public class DbFactory : IDbContextFactory<GameContext>
             command.CommandText = "ALTER TABLE Players ADD COLUMN Health INTEGER NOT NULL DEFAULT 20";
             command.ExecuteNonQuery();
         }
+        command.CommandText = "PRAGMA table_info(Blocks)";
+        bool hasBlockHealth = false;
+        using (var reader = command.ExecuteReader())
+            while (reader.Read())
+                if (reader.GetString(1) == "Health") hasBlockHealth = true;
+        if (!hasBlockHealth)
+        {
+            command.CommandText = "ALTER TABLE Blocks ADD COLUMN Health INTEGER NOT NULL DEFAULT 20";
+            command.ExecuteNonQuery();
+        }
         command.CommandText = """
             CREATE TABLE IF NOT EXISTS PlayerInventories (
                 PlayerId INTEGER NOT NULL PRIMARY KEY,

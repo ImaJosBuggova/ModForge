@@ -18,6 +18,7 @@ public sealed class ArrowEffects(GameScene scene) : DrawableGameComponent(scene.
     {
         public Vector3 Origin;
         public Vector3 Direction;
+        public Vector3 VisualOffset;
         public float Distance;
         public float Traveled;
     }
@@ -55,7 +56,11 @@ public sealed class ArrowEffects(GameScene scene) : DrawableGameComponent(scene.
             if (hit.HasValue) distance = Math.Min(distance, hit.Value);
         }
         if (arrows.Count >= 128) arrows.RemoveAt(0);
-        arrows.Add(new Arrow { Origin = origin, Direction = direction, Distance = distance });
+        var right = Vector3.Cross(direction, Vector3.Up);
+        if (right.LengthSquared() < 0.0001f) right = Vector3.Cross(direction, Vector3.Forward);
+        right.Normalize();
+        var up = Vector3.Cross(right, direction);
+        arrows.Add(new Arrow { Origin = origin, Direction = direction, VisualOffset = right * 0.35f - up * 0.2f, Distance = distance });
         return true;
     }
 
@@ -86,15 +91,22 @@ public sealed class ArrowEffects(GameScene scene) : DrawableGameComponent(scene.
             {
                 float end = Math.Min(arrow.Traveled, arrow.Distance);
                 float start = Math.Max(0, end - 0.7f);
+                var tail = arrow.Origin + arrow.Direction * start + arrow.VisualOffset * Math.Max(0, 1 - start / 8f);
+                var tip = arrow.Origin + arrow.Direction * end + arrow.VisualOffset * Math.Max(0, 1 - end / 8f);
+                var feather = Vector3.Normalize(arrow.VisualOffset) * 0.12f;
+                var otherFeather = Vector3.Cross(arrow.Direction, feather);
+                var shaftColor = new Color(124, 84, 48);
+                var featherColor = new Color(234, 230, 215);
                 VertexPositionColor[] vertices =
                 [
-                    new(arrow.Origin + arrow.Direction * start, new Color(124, 84, 48)),
-                    new(arrow.Origin + arrow.Direction * end, new Color(234, 230, 215))
+                    new(tail, shaftColor), new(tip, featherColor),
+                    new(tail - feather, featherColor), new(tail + feather, featherColor),
+                    new(tail - otherFeather, featherColor), new(tail + otherFeather, featherColor)
                 ];
                 foreach (EffectPass pass in effect.CurrentTechnique.Passes)
                 {
                     pass.Apply();
-                    GraphicsDevice.DrawUserPrimitives(PrimitiveType.LineList, vertices, 0, 1);
+                    GraphicsDevice.DrawUserPrimitives(PrimitiveType.LineList, vertices, 0, 3);
                 }
             }
         }

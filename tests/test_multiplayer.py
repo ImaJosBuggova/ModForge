@@ -10,17 +10,17 @@ from test_server_tracking import ServerFixture, receive, send_packet, state, tra
 class MultiplayerTests(ServerFixture):
     def test_visibility_boundary_and_disconnect(self):
         self.seed("Alice", 0, 1, 0)
-        self.seed("Bob", 31.9, 1, 0)
+        self.seed("Bob", 47.9, 1, 0)
         alice, _, _ = self.connect("Alice")
         bob, _, _ = self.connect("Bob")
         bob_id = state(receive(alice, 2, lambda p: state(p)[1] == "Bob"))[0]
         alice_id = state(receive(bob, 2, lambda p: state(p)[1] == "Alice"))[0]
         time.sleep(0.1)
-        transform(bob, 32, 1, 0)
+        transform(bob, 48, 1, 0)
         self.assertEqual(struct.unpack("<i", receive(alice, 3))[0], bob_id)
         self.assertEqual(struct.unpack("<i", receive(bob, 3))[0], alice_id)
         time.sleep(0.1)
-        transform(bob, 31.8, 1, 0)
+        transform(bob, 47.8, 1, 0)
         receive(alice, 2, lambda p: state(p)[0] == bob_id)
         bob.close()
         self.clients.remove(bob)
@@ -38,10 +38,10 @@ class MultiplayerTests(ServerFixture):
         def action(kind, slot, target=bob_id):
             send_packet(alice, 14, struct.pack("<BBi", kind, slot, target))
 
-        action(1, 6)
+        action(1, 7)
         self.assertEqual(struct.unpack("<ii", receive(bob, 4)), (16, 20))
         time.sleep(0.55)
-        action(3, 6)
+        action(3, 7)
         self.assertEqual(struct.unpack("<ii", receive(bob, 4)), (20, 20))
         time.sleep(0.55)
         action(1, 3)
@@ -146,7 +146,7 @@ class MultiplayerTests(ServerFixture):
         alice, _, _ = self.connect("Alice")
         bob, _, _ = self.connect("Bob")
         bob_id = state(receive(alice, 2, lambda payload: state(payload)[1] == "Bob"))[0]
-        send_packet(alice, 14, struct.pack("<BBi", 3, 6, bob_id))
+        send_packet(alice, 14, struct.pack("<BBi", 3, 7, bob_id))
         send_packet(alice, 14, struct.pack("<BBi", 2, 4, bob_id))
         shot = receive(alice, 14)
         self.assertEqual(struct.unpack_from("<ii", shot)[1], 0)

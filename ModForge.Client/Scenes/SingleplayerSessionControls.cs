@@ -37,7 +37,7 @@ public class SingleplayerSessionControls : DrawableGameComponent
     {
         if (!Client.IsConnected)
         {
-            ExitWorld("Disconnected from local server.");
+            ExitWorld(session != null ? "Disconnected from local server." : "Disconnected from server.");
             return;
         }
         var mouse = Mouse.GetState();

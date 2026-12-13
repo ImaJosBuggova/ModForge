@@ -54,6 +54,7 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
         };
         connection.HasTransform = true;
         ResetMovement(connection);
+        NotifyInventoryChanged(connection);
         Send(connection, new(5, connection.Transform.Serialize()));
         SendHealth(connection);
         Server.WorldTime.SendTo(connection);
@@ -149,7 +150,11 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
         bool hit = target != null && attacker.VisiblePlayers.Contains(targetId) && CanTarget(attacker, target,
             action == CombatProtocol.Shoot ? CombatProtocol.BowRange : CombatProtocol.MeleeRange);
         if (action != CombatProtocol.Shoot && !hit) return;
-        if (action == CombatProtocol.Shoot && !inventory.ConsumeOne(attacker, CombatProtocol.Arrow)) return;
+        if (action == CombatProtocol.Shoot)
+        {
+            if (!inventory.ConsumeOne(attacker, CombatProtocol.Arrow)) return;
+            NotifyInventoryChanged(attacker);
+        }
         attacker.LastAttackUtc = DateTime.UtcNow;
         if (action == CombatProtocol.Shoot) BroadcastArrow(attacker, hit ? target!.Id : 0);
         if (!hit) return;
@@ -231,7 +236,7 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
         foreach (var observer in Server.Players.Keys.Where(p => p.Player != null && p.Connected))
         {
             var visibleSleepers = sleepers.Where(p => p.Id != observer.Player!.Id && observer.HasTransform &&
-                observer.Stats.Get<int>("Health").Value > 0 && InRange(observer.Transform, p.Transform)).ToArray();
+                observer.Stats.Get<int>("Health").Value > 0 && InRange(observer.Transform, p.Transform, observer.RenderDistance)).ToArray();
             var sleeperIds = visibleSleepers.Select(p => p.Id).ToHashSet();
             foreach (var old in observer.VisibleSleepers.Except(sleeperIds).ToArray())
                 Send(observer, new(SleepingPlayerProtocol.Removal, new SleepingPlayerIdData { Id = old }.Serialize()));
@@ -240,34 +245,87 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
             observer.VisibleSleepers.Clear();
             observer.VisibleSleepers.UnionWith(sleeperIds);
             var visible = players.Where(p => p != observer && observer.HasTransform &&
-                observer.Stats.Get<int>("Health").Value > 0 && InRange(observer.Transform, p.Transform))
+                observer.Stats.Get<int>("Health").Value > 0 && InRange(observer.Transform, p.Transform, observer.RenderDistance))
                 .ToArray();
             var ids = visible.Select(p => p.Id).ToHashSet();
             foreach (var old in observer.VisiblePlayers.Except(ids).ToArray())
                 Send(observer, new(3, new PlayerIdData { Id = old }.Serialize()));
             foreach (var player in visible)
-                Send(observer, new(2, new PlayerStateData
-                {
-                    Id = player.Id,
-                    Username = player.Player!.Username,
-                    Transform = player.Transform
-                }.Serialize()));
+                SendPlayerState(observer, player);
             observer.VisiblePlayers.Clear();
             observer.VisiblePlayers.UnionWith(ids);
         }
     }
 
-    private static bool InRange(PlayerTransformData a, PlayerTransformData b) =>
-        Math.Abs(Math.Floor((double)a.PositionX / WorldSettings.ChunkSize) - Math.Floor((double)b.PositionX / WorldSettings.ChunkSize)) <= WorldSettings.ChunkRange &&
-        Math.Abs(Math.Floor((double)a.PositionY / WorldSettings.ChunkSize) - Math.Floor((double)b.PositionY / WorldSettings.ChunkSize)) <= WorldSettings.ChunkRange &&
-        Math.Abs(Math.Floor((double)a.PositionZ / WorldSettings.ChunkSize) - Math.Floor((double)b.PositionZ / WorldSettings.ChunkSize)) <= WorldSettings.ChunkRange;
+    public void UpdateRenderDistance(NetworkPlayer observer, int distance)
+    {
+        observer.RenderDistance = Math.Clamp(distance, WorldSettings.MinRenderDistance, WorldSettings.MaxRenderDistance);
+        RefreshVisibility();
+    }
 
-    private void Damage(NetworkPlayer player, int amount)
+    public void Teleport(NetworkPlayer player, Vector3 position)
+    {
+        if (player.Player == null || !player.HasTransform) return;
+        player.Transform.PositionX = position.X;
+        player.Transform.PositionY = position.Y;
+        player.Transform.PositionZ = position.Z;
+        player.AwaitingCorrection = true;
+        player.CorrectionId++;
+        ResetMovement(player);
+        SaveTransform(player);
+        Send(player, new(6, new MovementCorrectionData { Id = player.CorrectionId, Transform = player.Transform }.Serialize()));
+        RefreshVisibility();
+    }
+
+    public bool UpdateSelectedHotbarSlot(NetworkPlayer player, byte slot)
+    {
+        if (player.Player == null || !player.Connected || slot >= 10) return false;
+        player.SelectedHotbarSlot = slot;
+        NotifyInventoryChanged(player);
+        return true;
+    }
+
+    public bool HandleSelectedHotbarPacket(NetworkPlayer player, NetworkPacket packet)
+    {
+        if (packet.Code != PlayerVisualProtocol.SelectHotbarSlot) return false;
+        if (packet.Data.Length == 1) UpdateSelectedHotbarSlot(player, packet.Data[0]);
+        return true;
+    }
+
+    public void NotifyInventoryChanged(NetworkPlayer player)
+    {
+        if (player.Player == null) return;
+        player.HeldItemId = Server.Inventory.GetSlot(player, player.SelectedHotbarSlot)?.ItemId ?? "";
+        foreach (var observer in Server.Players.Keys.Where(observer => observer.Connected &&
+                     observer.VisiblePlayers.Contains(player.Id)))
+            SendPlayerState(observer, player);
+    }
+
+    private static void SendPlayerState(NetworkPlayer observer, NetworkPlayer player) =>
+        Send(observer, new(2, new PlayerStateData
+        {
+            Id = player.Id,
+            Username = player.Player!.Username,
+            Transform = player.Transform,
+            HeldItemId = player.HeldItemId
+        }.Serialize()));
+
+    private static bool InRange(PlayerTransformData a, PlayerTransformData b, int distance) =>
+        Math.Abs(Math.Floor((double)a.PositionX / WorldSettings.ChunkSize) - Math.Floor((double)b.PositionX / WorldSettings.ChunkSize)) <= distance &&
+        Math.Abs(Math.Floor((double)a.PositionY / WorldSettings.ChunkSize) - Math.Floor((double)b.PositionY / WorldSettings.ChunkSize)) <= WorldSettings.VerticalChunkRange &&
+        Math.Abs(Math.Floor((double)a.PositionZ / WorldSettings.ChunkSize) - Math.Floor((double)b.PositionZ / WorldSettings.ChunkSize)) <= distance;
+
+    public void Damage(NetworkPlayer player, int amount)
     {
         var health = player.Stats.Get<int>("Health");
+        if (player.Player == null || amount <= 0 || health.Value <= 0) return;
         health.Value = Math.Max(0, health.Value - amount);
         SaveTransform(player);
         SendHealth(player);
+        foreach (var observer in Server.Players.Keys.Where(observer => observer.Connected &&
+                     (observer == player || observer.VisiblePlayers.Contains(player.Id))))
+            Send(observer, new(PlayerVisualProtocol.HitEvent,
+                new PlayerIdData { Id = observer == player ? 0 : player.Id }.Serialize()));
         if (health.Value == 0) RefreshVisibility();
     }
 

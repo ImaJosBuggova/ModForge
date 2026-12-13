@@ -81,17 +81,20 @@ static class Probe
             var wire = new ChunkData
             {
                 X = -1, Y = 0, Z = 0, Size = 16,
-                TypeSet = [typeof(GrassBlock).FullName!, typeof(ExternalBlock).FullName!, "Missing.Block"],
+                TypeSet = [typeof(GrassBlock).FullName!, typeof(ExternalBlock).FullName!, "Missing.Block",
+                    typeof(DerivedBasicBlock).FullName!],
                 Blocks = [new BlockData { X = 15, T = 0 }, new BlockData { X = 14, T = 1 },
-                    new BlockData { X = 13, T = 2 }, new BlockData { X = 12, T = 99 }]
+                    new BlockData { X = 13, T = 2 }, new BlockData { X = 12, T = 99 },
+                    new BlockData { X = 11, T = 3 }]
             };
             using var game = new ModForge.Client.ModForge();
             var chunk = new ModForge.Client.World.Chunk(new GameObject(game), wire.Serialize());
             var queue = (System.Collections.Concurrent.ConcurrentQueue<Block>)typeof(ModForge.Client.World.Chunk)
                 .GetField("blockLoadQueue", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(chunk)!;
             var loaded = queue.ToArray();
-            Check(loaded.Length == 4 && loaded[0] is GrassBlock && loaded[1] is ExternalBlock &&
-                loaded[2] is StoneBlock && loaded[3] is StoneBlock, "Chunk block deserialization");
+            Check(loaded.Length == 5 && loaded[0] is GrassBlock && loaded[1] is ExternalBlock &&
+                loaded[2] is StoneBlock && loaded[3] is StoneBlock && loaded[4] is DerivedBasicBlock,
+                "Chunk block deserialization");
             Check(loaded[0].Position.X == -1 && loaded[3].Position.X == -4, "Chunk world coordinates");
 
             game.Scene = new ProbeScene(game, chunk);
@@ -119,6 +122,8 @@ static class Probe
 }
 
 public sealed class ExternalBlock(GameObject parent) : Block(parent);
+
+public sealed class DerivedBasicBlock(GameObject parent) : BasicBlock(parent);
 
 public sealed class ProbeScene(ModForge.Client.ModForge game, ModForge.Client.World.Chunk probeChunk) : Scene(game)
 {
@@ -150,7 +155,8 @@ public sealed class ProbeScene(ModForge.Client.ModForge game, ModForge.Client.Wo
         {
             var grass = probeChunk.OfType<GrassBlock>().Single();
             var external = probeChunk.OfType<ExternalBlock>().Single();
-            if (Game.Components.Contains(grass) || !Game.Components.Contains(external))
+            var derived = probeChunk.OfType<DerivedBasicBlock>().Single();
+            if (Game.Components.Contains(grass) || !Game.Components.Contains(external) || !Game.Components.Contains(derived))
                 throw new Exception("Chunk batching changed custom block behavior");
             if (!probeChunk.Octree.Raycast(new Ray(new Vector3(-1, 0, 3), Vector3.Forward), 5, out var selected, out _) || selected != grass)
                 throw new Exception("Batched blocks must remain selectable");

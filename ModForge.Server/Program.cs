@@ -34,12 +34,29 @@ var geometry = new WorldGeometry(dbFactory, worldGen);
 var replication = new PlayerReplication(dbFactory, geometry);
 var inventory = new InventoryService(dbFactory, geometry);
 Server.Inventory = inventory;
+inventory.InventoryChanged += replication.NotifyInventoryChanged;
+var blocks = new BlockInteractionService(dbFactory, worldGen, inventory,
+    BlockRegistry.Create(ModLoader.LoadedAssemblies), geometry.Invalidate);
+var entities = new EntityService(dbFactory, geometry);
+Server.Commands.RegisterEntities(entities, replication.Teleport);
 Server.PlayerDisconnected += _ => replication.RefreshVisibility();
+Server.PlayerDisconnected += entities.ForgetObserver;
 
 Server.PacketReceived += (sender, packet) =>
 {
     var client = (NetworkPlayer?)sender;
     if(client == null) return;
+    if (blocks.HandlePacket(client, packet)) return;
+    if (replication.HandleSelectedHotbarPacket(client, packet)) return;
+    if (packet.Code == 15)
+    {
+        if (packet.Data.Length == 1 && client.Player != null)
+        {
+            replication.UpdateRenderDistance(client, packet.Data[0]);
+            entities.RefreshObserver(client);
+        }
+        return;
+    }
     if (inventory.HandlePacket(client, packet)) return;
 
     if(packet.Code == 0) // LOGIN MSG
@@ -50,6 +67,7 @@ Server.PacketReceived += (sender, packet) =>
         {
             Server.Weather.SendTo(client);
             inventory.SendInitial(client);
+            entities.RefreshObserver(client);
         }
     }
     else if (packet.Code == ChatProtocol.ClientMessage)
@@ -115,6 +133,7 @@ Server.PacketReceived += (sender, packet) =>
             Blocks = [.. blockData],
             TypeSet = [.. typeList]
         }.Serialize()));
+        blocks.ChunkSent(client, realX, realY, realZ);
     }
     else if(packet.Code == 2)
     {
@@ -135,15 +154,28 @@ Server.PacketReceived += (sender, packet) =>
             return;
         }
         replication.UpdateTransform(client, transform);
+        entities.RefreshObserver(client);
     }
     else if (packet.Code == 3 && packet.Data.Length == sizeof(int))
+    {
         replication.Attack(client, packet.AsType<PlayerIdData>().Id);
+        entities.RefreshAll();
+    }
     else if (packet.Code == CombatProtocol.RequestCode && packet.Data.Length == 6)
+    {
         replication.Combat(client, packet.Data[0], packet.Data[1], BinaryPrimitives.ReadInt32LittleEndian(packet.Data.AsSpan(2)), inventory);
+        entities.RefreshAll();
+    }
     else if (packet.Code == 4 && packet.Data.Length == 0)
+    {
         replication.Land(client);
+        entities.RefreshObserver(client);
+    }
     else if (packet.Code == 5 && packet.Data.Length == 0)
+    {
         replication.Respawn(client);
+        entities.RefreshObserver(client);
+    }
     else if (packet.Code == 6 && packet.Data.Length == sizeof(int))
         replication.AcknowledgeCorrection(client, packet.AsType<PlayerIdData>().Id);
     else

@@ -9,4 +9,10 @@ public class GameContext(DbContextOptions<GameContext> options) : DbContext(opti
     public DbSet<Chunk> Chunks { get; set; }
 
     public DbSet<Block> Blocks { get; set; }
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        base.OnModelCreating(modelBuilder);
+        modelBuilder.Entity<Block>().Property(block => block.Health).HasDefaultValue(20);
+    }
 }

@@ -15,6 +15,8 @@ public class Chunk : GameObject
 
     ConcurrentQueue<Block> blockLoadQueue = new();
     private ChunkMesh mesh;
+    private bool initialized;
+    private readonly Queue<BlockInteractionUpdate> pendingUpdates = new();
     public bool IsReady => blockLoadQueue.IsEmpty;
 
     public Chunk(GameObject parent, byte[] data) : base(parent)
@@ -52,11 +54,57 @@ public class Chunk : GameObject
                 Add(block);
             Octree.Insert(block);
         }
-        if (this.OfType<Block>().Any(block => block is IChunkBatchedBlock &&
-            block.GetType().IsDefined(typeof(ChunkBatchedAttribute), false)))
-            mesh = new ChunkMesh(this);
+        initialized = true;
+        bool changed = false;
+        while (pendingUpdates.TryDequeue(out var update)) changed |= ApplyUpdateCore(update);
+        Rebuild(changed);
         Enabled = false;
         base.Update(gameTime);
+    }
+
+    public void ApplyUpdate(BlockInteractionUpdate update)
+    {
+        if (!initialized)
+        {
+            pendingUpdates.Enqueue(update);
+            if (!Game.Components.Contains(this)) Game.Components.Add(this);
+            return;
+        }
+        if (ApplyUpdateCore(update)) Rebuild(true);
+    }
+
+    private bool ApplyUpdateCore(BlockInteractionUpdate update)
+    {
+        var position = new Vector3(update.X, update.Y, update.Z);
+        var existing = this.OfType<Block>().FirstOrDefault(block => block.Position == position);
+        if (existing != null && update.Health > 0 && existing.GetType().FullName == update.Type)
+        {
+            existing.Health.Value = update.Health;
+            return false;
+        }
+        if (existing != null) Remove(existing);
+        if (update.Health > 0)
+        {
+            var type = ModLoader.ResolveBlockType(update.Type);
+            var block = (Block)Activator.CreateInstance(type, this);
+            block.Position = position;
+            block.Health.Value = update.Health;
+            if (block is IChunkBatchedBlock && type.IsDefined(typeof(ChunkBatchedAttribute), false)) AddLocal(block);
+            else Add(block);
+        }
+        return existing != null || update.Health > 0;
+    }
+
+    private void Rebuild(bool rebuildOctree)
+    {
+        if (rebuildOctree)
+        {
+            Octree = new OctreeNode(Octree.Bounds);
+            foreach (var block in this.OfType<Block>()) Octree.Insert(block);
+        }
+        mesh?.Dispose();
+        mesh = this.OfType<Block>().Any(block => block is IChunkBatchedBlock &&
+            block.GetType().IsDefined(typeof(ChunkBatchedAttribute), false)) ? new ChunkMesh(this) : null;
     }
 
     public override void Draw(GameTime gameTime) => mesh?.Draw();
