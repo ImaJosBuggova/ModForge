@@ -27,7 +27,7 @@ public class GameSettings
     internal static string SettingsDirectory()
     {
         string configured = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
-        if (OperatingSystem.IsLinux() && !string.IsNullOrEmpty(configured) && Path.IsPathRooted(configured))
+        if (!string.IsNullOrEmpty(configured) && Path.IsPathRooted(configured))
             return configured;
         string directory = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
         return string.IsNullOrEmpty(directory)
