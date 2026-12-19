@@ -2,7 +2,7 @@ using System.Numerics;
 using ModForge.Core.Network;
 using ModForge.Server.Entities;
 
-namespace ModForge.Server.Mods.Base;
+namespace BaseMod.Server;
 
 public sealed class Sheep : Entity
 {

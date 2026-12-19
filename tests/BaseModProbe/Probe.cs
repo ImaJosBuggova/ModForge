@@ -1,11 +1,11 @@
 using System.Reflection;
+using BaseMod.Client;
+using BaseMod.Server;
 using ModForge.Client;
 using ModForge.Client.Blocks;
-using ModForge.Client.Mods.Base;
 using ModForge.Client.Scenes;
 using ModForge.Client.Rendering;
 using ModForge.Core.Network;
-using ModForge.Server.World;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 
@@ -26,18 +26,35 @@ static class Probe
         File.Copy(typeof(GrassBlock).Assembly.Location, Path.Combine(baseMods, "Base.Client.dll"));
         ModLoader.LoadMods(baseMods);
         Check(ModLoader.Mods.Contains(typeof(GrassBlock).Assembly), "Base client plugin must be loaded from Mods");
+        Check(ModLoader.ResolveBlockType("ModForge.Client.Mods.Base.StoneBlock") == typeof(StoneBlock),
+            "Legacy Base block names must resolve");
+        var registry = ModForge.Server.BlockRegistry.Create([typeof(BaseWorldGen).Assembly]);
+        Check(registry.TryGetMiningTool("base:axe", out var axe) &&
+            axe is BaseMod.Server.Axe && axe.MiningCategory == ModForge.Server.BlockMiningCategory.Wood &&
+            axe.MiningDamage > 1 && axe.MaxDurability > 0, "Axe mining tool registration");
+        Check(registry.TryGetDurableItem("base:axe", out var durableAxe) &&
+            ReferenceEquals(durableAxe, axe), "Axe durable item registration");
+        foreach (var (id, type) in new[] { ("base:log", typeof(LogBlock)), ("base:planks", typeof(PlanksBlock)) })
+            Check(registry.TryGet(id, out var wood) && wood.BlockType == type.FullName &&
+                wood.MiningCategory == ModForge.Server.BlockMiningCategory.Wood,
+                $"{id} must be a registered wood block");
+        Check(new BaseMod.Client.Axe().MaxDurability == axe.MaxDurability,
+            "Client and server axe durability must match");
         var generator = new BaseWorldGen();
         var generated = new Dictionary<(int, int, int), ModForge.Server.Model.Block>();
+        var chunkSnapshots = new Dictionary<(int, int, int), (byte, byte, byte, string, bool)[]>();
         var types = new HashSet<string>();
         for (int chunkX = -2; chunkX <= 2; chunkX++)
         for (int chunkZ = -2; chunkZ <= 2; chunkZ++)
-        for (int chunkY = -1; chunkY <= 0; chunkY++)
+        for (int chunkY = -1; chunkY <= 1; chunkY++)
         {
             var blocks = generator.GetChunkBlocks(chunkX, chunkY, chunkZ);
             var repeat = generator.GetChunkBlocks(chunkX, chunkY, chunkZ);
             Check(blocks.Select(block => (block.X, block.Y, block.Z, block.Type, block.Surface))
                 .SequenceEqual(repeat.Select(block => (block.X, block.Y, block.Z, block.Type, block.Surface))),
-                "Terrain must be deterministic");
+                "Terrain and trees must be deterministic");
+            chunkSnapshots.Add((chunkX, chunkY, chunkZ),
+                blocks.Select(block => (block.X, block.Y, block.Z, block.Type, block.Surface)).ToArray());
             foreach (var block in blocks)
             {
                 generated.Add((chunkX * 16 + block.X, chunkY * 16 + block.Y, chunkZ * 16 + block.Z), block);
@@ -45,14 +62,61 @@ static class Probe
                 Check(ModLoader.ResolveBlockType(block.Type).FullName == block.Type, "Base block must resolve");
             }
         }
+        var reverseGenerator = new BaseWorldGen();
+        for (int chunkX = 2; chunkX >= -2; chunkX--)
+        for (int chunkZ = 2; chunkZ >= -2; chunkZ--)
+        for (int chunkY = 1; chunkY >= -1; chunkY--)
+            Check(reverseGenerator.GetChunkBlocks(chunkX, chunkY, chunkZ)
+                .Select(block => (block.X, block.Y, block.Z, block.Type, block.Surface))
+                .SequenceEqual(chunkSnapshots[(chunkX, chunkY, chunkZ)]),
+                $"Generation order changed chunk ({chunkX}, {chunkY}, {chunkZ})");
 
-        Check(types.SetEquals(new[] { typeof(GrassBlock).FullName!, typeof(DirtBlock).FullName!, typeof(StoneBlock).FullName! }),
-            "Expected grass, dirt and stone");
+        Check(types.SetEquals(new[] { typeof(GrassBlock).FullName!, typeof(DirtBlock).FullName!,
+                typeof(StoneBlock).FullName!, typeof(LogBlock).FullName!, typeof(LeavesBlock).FullName! }),
+            "Expected grass, dirt, stone, logs and leaves");
         Check(generator.GetSpawnPosition() == (0, 1, 0), "Spawn must match server spawn");
         Check(generated[(0, 0, 0)].Type == typeof(GrassBlock).FullName && !generated.ContainsKey((0, 1, 0)),
             "Spawn must be above grass");
         Check(generated.Where(pair => pair.Value.Type == typeof(GrassBlock).FullName)
             .Select(pair => pair.Key.Item2).Distinct().Count() > 2, "Expected varied terrain heights");
+        var terrainHeights = generated.Where(pair => pair.Value.Type == typeof(GrassBlock).FullName)
+            .ToDictionary(pair => (pair.Key.Item1, pair.Key.Item3), pair => pair.Key.Item2);
+        var trunks = generated.Where(pair => pair.Value.Type == typeof(LogBlock).FullName)
+            .GroupBy(pair => (x: pair.Key.Item1, z: pair.Key.Item3))
+            .Where(trunk => trunk.Key.x >= -29 && trunk.Key.x <= 44 && trunk.Key.z >= -29 && trunk.Key.z <= 44)
+            .ToArray();
+        Check(trunks.Length > 0, "Expected trees");
+        bool crossesX = false, crossesZ = false;
+        foreach (var trunk in trunks)
+        {
+            var (x, z) = trunk.Key;
+            var heights = trunk.Select(pair => pair.Key.Item2).Order().ToArray();
+            Check(heights.Length is 4 or 5 && heights[^1] - heights[0] == heights.Length - 1,
+                $"Tree trunk at ({x}, {z}) must be contiguous");
+            Check(generated.TryGetValue((x, heights[0] - 1, z), out var ground) &&
+                ground.Type == typeof(GrassBlock).FullName, $"Tree at ({x}, {z}) must stand on grass");
+            int top = heights[^1];
+            for (int dy = -2; dy <= 1; dy++)
+            for (int dx = -(dy == 1 ? 1 : 2); dx <= (dy == 1 ? 1 : 2); dx++)
+            for (int dz = -(dy == 1 ? 1 : 2); dz <= (dy == 1 ? 1 : 2); dz++)
+            {
+                var position = (x + dx, top + dy, z + dz);
+                Check(terrainHeights.TryGetValue((position.Item1, position.Item3), out int terrainHeight),
+                    $"Missing terrain column at ({position.Item1}, {position.Item3})");
+                if (position.Item2 <= terrainHeight) continue;
+                string expected = dx == 0 && dz == 0 && dy <= 0
+                    ? typeof(LogBlock).FullName! : typeof(LeavesBlock).FullName!;
+                Check(generated.TryGetValue(position, out var block) && block.Type == expected,
+                    $"Missing tree block at {position}");
+                crossesX |= (int)Math.Floor(x / 16.0) != (int)Math.Floor(position.Item1 / 16.0);
+                crossesZ |= (int)Math.Floor(z / 16.0) != (int)Math.Floor(position.Item3 / 16.0);
+            }
+        }
+        Check(crossesX && crossesZ, "Expected complete tree crowns across X and Z chunk boundaries");
+        for (int first = 0; first < trunks.Length; first++)
+        for (int second = first + 1; second < trunks.Length; second++)
+            Check(Math.Abs(trunks[first].Key.x - trunks[second].Key.x) >= 5 ||
+                Math.Abs(trunks[first].Key.z - trunks[second].Key.z) >= 5, "Tree crowns must not overlap");
         foreach (var (position, block) in generated)
         {
             var (x, y, z) = position;
@@ -97,16 +161,15 @@ static class Probe
                 "Chunk block deserialization");
             Check(loaded[0].Position.X == -1 && loaded[3].Position.X == -4, "Chunk world coordinates");
 
-            game.Scene = new ProbeScene(game, chunk);
+            var scene = new ProbeScene(game, chunk);
+            game.Scene = scene;
             game.Run();
-            foreach (var blockType in new[] { typeof(GrassBlock), typeof(DirtBlock), typeof(StoneBlock) })
+            foreach (var block in new IChunkBatchedBlock[] { scene.Grass, scene.Dirt, scene.Stone })
             {
-                var texture = (Texture2D?)blockType.GetField("texture", BindingFlags.NonPublic | BindingFlags.Static)!
-                    .GetValue(null);
-                Check(texture != null && !texture.IsDisposed, $"{blockType.Name} must render with a generated texture");
+                var texture = block.GetChunkTexture();
+                Check(texture != null && !texture.IsDisposed, $"{block.GetType().Name} must render with a texture");
             }
-            var grass = (Texture2D)typeof(GrassBlock).GetField("texture", BindingFlags.NonPublic | BindingFlags.Static)!
-                .GetValue(null)!;
+            var grass = scene.Grass.GetChunkTexture();
             var pixels = new Color[1];
             grass.GetData(pixels);
             Check(pixels[0] == Color.CornflowerBlue, "Grass must load its optional PNG texture");
@@ -130,6 +193,9 @@ public sealed class ProbeScene(ModForge.Client.ModForge game, ModForge.Client.Wo
     private int frames;
     private bool skyChecked;
     public static string? TexturePath { get; private set; }
+    public GrassBlock Grass { get; private set; } = null!;
+    public DirtBlock Dirt { get; private set; } = null!;
+    public StoneBlock Stone { get; private set; } = null!;
 
     public override void Initialize()
     {
@@ -143,9 +209,9 @@ public sealed class ProbeScene(ModForge.Client.ModForge game, ModForge.Client.Wo
             texture.SetData(new[] { Color.CornflowerBlue });
             texture.SaveAsPng(stream, 1, 1);
         }
-        Add(new GrassBlock(this) { Position = new Vector3(-1, 2, -3) });
-        Add(new DirtBlock(this) { Position = new Vector3(0, 2, -3) });
-        Add(new StoneBlock(this) { Position = new Vector3(1, 2, -3) });
+        Add(Grass = new GrassBlock(this) { Position = new Vector3(-1, 2, -3) });
+        Add(Dirt = new DirtBlock(this) { Position = new Vector3(0, 2, -3) });
+        Add(Stone = new StoneBlock(this) { Position = new Vector3(1, 2, -3) });
         Add(probeChunk);
     }
 
@@ -201,7 +267,7 @@ public sealed class ProbeScene(ModForge.Client.ModForge game, ModForge.Client.Wo
         var sleeperScene = new GameScene(Game);
         sleeperScene.Camera.AspectRatio = 4f / 3f;
         sleeperScene.Camera.Position = new Vector3(0, 1.4f, 4);
-        using var sleeper = new ModForge.Client.Player.RemotePlayer(sleeperScene,
+        using var sleeper = new ModForge.Client.Entities.RemotePlayer(sleeperScene,
             new PlayerStateData { Id = 1, Username = "Sleeper", Transform = new PlayerTransformData() }, true);
         sleeper.Initialize();
         sleeper.Draw(gameTime);

@@ -20,6 +20,8 @@ public class GameMenu : GameObject
     private readonly bool inGame;
     private SpriteBatch spriteBatch;
     private SpriteFont font;
+    private TabControl settingsTabs;
+    private GUIPanel surface;
     private KeyboardState previousKeyboard;
     private MouseState previousMouse;
     private bool showingSettings;
@@ -43,6 +45,21 @@ public class GameMenu : GameObject
     {
         spriteBatch = new SpriteBatch(GraphicsDevice);
         font = Game.Content.Load<SpriteFont>("Orbitron");
+        surface = new GUIPanel(this)
+        {
+            BackgroundColor = GUITheme.Surface, BorderColor = GUITheme.Border,
+            BorderThickness = 1, BorderRadius = 10
+        };
+        settingsTabs = new TabControl(this)
+        {
+            Bounds = new Rectangle(55, 82, 510, 38),
+            SelectedColor = new Color(90, 190, 166),
+            BorderColor = new Color(31, 35, 40),
+            BorderThickness = 1,
+            BorderRadius = 4
+        };
+        settingsTabs.AddTab("Controls");
+        settingsTabs.AddTab("Video");
         previousKeyboard = Keyboard.GetState();
         previousMouse = Mouse.GetState();
     }
@@ -52,6 +69,7 @@ public class GameMenu : GameObject
         IsOpen = true;
         showingSettings = true;
         bindingAction = null;
+        settingsTabs?.Select(0);
     }
 
     private void Close()
@@ -135,9 +153,12 @@ public class GameMenu : GameObject
             Point position = MenuPosition(mouse.Position);
             if (showingSettings)
             {
-                var slider = new Rectangle(55, 132, 510, 30);
-                if (leftPressed && slider.Contains(position)) draggingSensitivity = true;
-                if (draggingSensitivity && mouse.LeftButton == ButtonState.Pressed)
+                settingsTabs.HandleInput(position, leftPressed);
+                bool controlsTab = settingsTabs.SelectedIndex == 0;
+                bool videoTab = settingsTabs.SelectedIndex == 1;
+                var slider = new Rectangle(55, 177, 510, 30);
+                if (controlsTab && leftPressed && slider.Contains(position)) draggingSensitivity = true;
+                if (controlsTab && draggingSensitivity && mouse.LeftButton == ButtonState.Pressed)
                 {
                     float fraction = Math.Clamp((position.X - slider.X) / (float)slider.Width, 0f, 1f);
                     GameSettings.Current.MouseSensitivity = GameSettings.MinSensitivity +
@@ -150,18 +171,19 @@ public class GameMenu : GameObject
                 }
                 if (leftPressed)
                 {
-                    if (new Rectangle(340, 520, 55, 36).Contains(position))
+                    if (videoTab && new Rectangle(340, 190, 55, 36).Contains(position))
                     {
                         GameSettings.Current.RenderDistance = Math.Max(WorldSettings.MinRenderDistance, GameSettings.Current.RenderDistance - 1);
                         GameSettings.Save();
                     }
-                    else if (new Rectangle(510, 520, 55, 36).Contains(position))
+                    else if (videoTab && new Rectangle(510, 190, 55, 36).Contains(position))
                     {
                         GameSettings.Current.RenderDistance = Math.Min(WorldSettings.MaxRenderDistance, GameSettings.Current.RenderDistance + 1);
                         GameSettings.Save();
                     }
-                    for (int index = 0; index < Actions.Length; index++)
-                        if (BindingBounds(index).Contains(position)) bindingAction = Actions[index].Action;
+                    if (controlsTab)
+                        for (int index = 0; index < Actions.Length; index++)
+                            if (BindingBounds(index).Contains(position)) bindingAction = Actions[index].Action;
                     if (new Rectangle(55, 566, 240, 46).Contains(position))
                     {
                         GameSettings.Current.MouseSensitivity = GameSettings.DefaultSensitivity;
@@ -203,7 +225,7 @@ public class GameMenu : GameObject
     private Point MenuPosition(Point position) => new((int)((position.X - Offset.X) / Scale),
         (int)((position.Y - Offset.Y) / Scale));
 
-    private static Rectangle BindingBounds(int index) => new(320, 202 + index * 46, 245, 36);
+    private static Rectangle BindingBounds(int index) => new(320, 222 + index * 43, 245, 36);
 
     public override void Draw(GameTime gameTime)
     {
@@ -214,29 +236,37 @@ public class GameMenu : GameObject
         spriteBatch.End();
 
         spriteBatch.Begin(transformMatrix: Matrix.CreateScale(Scale) * Matrix.CreateTranslation(Offset.X, Offset.Y, 0));
-        spriteBatch.Draw(texture, new Rectangle(0, 0, Width, Height), new Color(31, 35, 40));
-        spriteBatch.Draw(texture, new Rectangle(0, 0, Width, 5), new Color(90, 190, 166));
+        surface.BackgroundColor = GUITheme.Surface;
+        surface.BorderRadius = 10;
+        surface.Render(spriteBatch, new Rectangle(0, 0, Width, Height));
         if (showingSettings)
         {
             DrawText("SETTINGS", new Vector2(55, 38), Color.White);
-            DrawText("Mouse sensitivity", new Vector2(55, 97), Color.White);
-            DrawRight(GameSettings.Current.MouseSensitivity.ToString("0.0000"), 565, 97, Color.LightGray);
-            var slider = new Rectangle(55, 143, 510, 7);
-            spriteBatch.Draw(texture, slider, Color.DimGray);
-            float fraction = (GameSettings.Current.MouseSensitivity - GameSettings.MinSensitivity) /
-                (GameSettings.MaxSensitivity - GameSettings.MinSensitivity);
-            spriteBatch.Draw(texture, new Rectangle(slider.X, slider.Y, (int)(slider.Width * fraction), slider.Height), new Color(90, 190, 166));
-            spriteBatch.Draw(texture, new Rectangle(slider.X + (int)(slider.Width * fraction) - 5, 135, 10, 23), Color.White);
-            for (int index = 0; index < Actions.Length; index++)
+            settingsTabs.Draw(spriteBatch, font, texture, MenuPosition(Mouse.GetState().Position));
+            if (settingsTabs.SelectedIndex == 0)
             {
-                DrawText(Actions[index].Label, new Vector2(55, 210 + index * 46), Color.White);
-                string text = bindingAction == Actions[index].Action ? "Press a key..." : BindingName(Actions[index].Action);
-                DrawButton(BindingBounds(index), text);
+                DrawText("Mouse sensitivity", new Vector2(55, 141), Color.White);
+                DrawRight(GameSettings.Current.MouseSensitivity.ToString("0.0000"), 565, 141, Color.LightGray);
+                var slider = new Rectangle(55, 187, 510, 7);
+                spriteBatch.Draw(texture, slider, Color.DimGray);
+                float fraction = (GameSettings.Current.MouseSensitivity - GameSettings.MinSensitivity) /
+                    (GameSettings.MaxSensitivity - GameSettings.MinSensitivity);
+                spriteBatch.Draw(texture, new Rectangle(slider.X, slider.Y, (int)(slider.Width * fraction), slider.Height), new Color(90, 190, 166));
+                spriteBatch.Draw(texture, new Rectangle(slider.X + (int)(slider.Width * fraction) - 5, 179, 10, 23), Color.White);
+                for (int index = 0; index < Actions.Length; index++)
+                {
+                    DrawText(Actions[index].Label, new Vector2(55, 230 + index * 43), Color.White);
+                    string text = bindingAction == Actions[index].Action ? "Press a key..." : BindingName(Actions[index].Action);
+                    DrawButton(BindingBounds(index), text);
+                }
             }
-            DrawText("Render distance", new Vector2(55, 528), Color.White);
-            DrawButton(new Rectangle(340, 520, 55, 36), "-");
-            DrawCentered(GameSettings.Current.RenderDistance.ToString(), new Rectangle(400, 520, 105, 36), Color.White);
-            DrawButton(new Rectangle(510, 520, 55, 36), "+");
+            else if (settingsTabs.SelectedIndex == 1)
+            {
+                DrawText("Render distance", new Vector2(55, 200), Color.White);
+                DrawButton(new Rectangle(340, 190, 55, 36), "-");
+                DrawCentered(GameSettings.Current.RenderDistance.ToString(), new Rectangle(400, 190, 105, 36), Color.White);
+                DrawButton(new Rectangle(510, 190, 55, 36), "+");
+            }
             DrawButton(new Rectangle(55, 566, 240, 46), "Reset defaults");
             DrawButton(new Rectangle(325, 566, 240, 46), "Back");
             if (GameSettings.LastError != null) DrawText(GameSettings.LastError, new Vector2(55, 622), Color.IndianRed);
@@ -259,7 +289,9 @@ public class GameMenu : GameObject
     private void DrawButton(Rectangle bounds, string text)
     {
         bool hovered = bounds.Contains(MenuPosition(Mouse.GetState().Position));
-        spriteBatch.Draw(Utils.BlankTexture(GraphicsDevice), bounds, hovered ? new Color(81, 93, 98) : new Color(57, 65, 70));
+        surface.BackgroundColor = hovered ? new Color(55, 94, 103) : new Color(40, 67, 78);
+        surface.BorderRadius = 6;
+        surface.Render(spriteBatch, bounds);
         DrawCentered(text, bounds, Color.White);
     }
 

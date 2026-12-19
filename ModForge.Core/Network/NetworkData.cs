@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Buffers.Binary;
 using System.Reflection;
 using System.Text;
@@ -12,6 +13,8 @@ public interface INetworkData
 
 public abstract class NetworkData : INetworkData
 {
+    private static readonly ConcurrentDictionary<Type, PropertyInfo[]> OrderedProperties = new();
+
     public byte[] Serialize()
     {
         using var ms = new MemoryStream();
@@ -160,10 +163,10 @@ public abstract class NetworkData : INetworkData
 
     private static PropertyInfo[] GetOrderedProperties(Type type)
     {
-        return type
+        return OrderedProperties.GetOrAdd(type, static current => current
             .GetProperties(BindingFlags.Public | BindingFlags.Instance)
             .Where(p => p.CanRead && p.CanWrite)
             .OrderBy(p => p.MetadataToken)
-            .ToArray();
+            .ToArray());
     }
 }

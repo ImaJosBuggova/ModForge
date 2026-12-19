@@ -41,7 +41,7 @@ class MultiplayerTests(ServerFixture):
         action(1, 7)
         self.assertEqual(struct.unpack("<ii", receive(bob, 4)), (16, 20))
         time.sleep(0.55)
-        action(3, 7)
+        action(3, 9)
         self.assertEqual(struct.unpack("<ii", receive(bob, 4)), (20, 20))
         time.sleep(0.55)
         action(1, 3)

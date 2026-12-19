@@ -236,7 +236,7 @@ sealed class SceneCheck(ModForge.Client.ModForge game, GameScene scene, Singlepl
                 if (blockStage == 0)
                 {
                     int slot = Array.FindIndex(scene.Inventory.Own.Slots, 0, 10,
-                        item => item?.ItemId == "ModForge.Client.Mods.Base.DirtBlock");
+                        item => item?.ItemId == "base:dirt");
                     if (slot < 0) throw new Exception("Starter block missing");
                     typeof(PlayerHUD).GetField("selectedSlot", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(scene.PlayerHUD, slot);
                     beforeBlockRotation = scene.Camera.Rotation;

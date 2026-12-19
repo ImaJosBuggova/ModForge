@@ -12,6 +12,7 @@ public abstract class Item
     public abstract string Icon { get; }
     public abstract Color Color { get; }
     public abstract void Use(GameScene scene);
+    public virtual int MaxDurability => 0;
     // Block type rendered as this item; null for non-block items.
     public virtual Type BlockType => null;
     // Parts of the held 3D model; the origin is at the grip and the model points up the Y axis.

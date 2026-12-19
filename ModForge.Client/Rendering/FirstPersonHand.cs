@@ -8,7 +8,10 @@ namespace ModForge.Client.Rendering;
 public sealed class FirstPersonHand(GameScene scene) : DrawableGameComponent(scene.Game)
 {
     private const float SwingDuration = 0.3f;
+    private static readonly float[] FaceShades = [0.8f, 0.6f, 0.65f, 0.6f, 1f, 0.5f];
     private float swingRemaining;
+    private BlockModelRenderer handModel;
+    private BasicEffect handEffect;
 
     public void Swing() => swingRemaining = SwingDuration;
 
@@ -21,11 +24,10 @@ public sealed class FirstPersonHand(GameScene scene) : DrawableGameComponent(sce
     {
         if (!scene.HasInitialState || scene.Player.IsDead || scene.IsPaused || scene.Inventory.Own == null) return;
         var item = scene.PlayerHUD.SelectedItem;
-        if (item == null) return;
 
         float aspect = GraphicsDevice.Viewport.AspectRatio;
         float swing = MathF.Sin(MathHelper.Pi * (1 - swingRemaining / SwingDuration));
-        // The item tips forward and down during a swing.
+        // The hand or item tips forward and down during a swing.
         var pose = Matrix.CreateRotationX(-0.45f - swing * 1.2f) *
             Matrix.CreateRotationZ(-0.25f) *
             Matrix.CreateTranslation(0.36f * aspect, -0.43f - swing * 0.1f, -1.3f + swing * -0.1f);
@@ -39,7 +41,10 @@ public sealed class FirstPersonHand(GameScene scene) : DrawableGameComponent(sce
             GraphicsDevice.DepthStencilState = DepthStencilState.Default;
             GraphicsDevice.RasterizerState = RasterizerState.CullNone;
             GraphicsDevice.BlendState = BlendState.Opaque;
-            scene.ItemRenderer.DrawHeld(item, pose, 1.6f, Matrix.Identity, projection, Color.White);
+            if (item != null)
+                scene.ItemRenderer.DrawHeld(item, pose, 1.6f, Matrix.Identity, projection, Color.White);
+            else
+                DrawEmptyHand(pose, projection);
         }
         finally
         {
@@ -47,5 +52,35 @@ public sealed class FirstPersonHand(GameScene scene) : DrawableGameComponent(sce
             GraphicsDevice.RasterizerState = rasterizer;
             GraphicsDevice.BlendState = blend;
         }
+    }
+
+    private void DrawEmptyHand(Matrix pose, Matrix projection)
+    {
+        handModel ??= new BlockModelRenderer(GraphicsDevice);
+        handEffect ??= new BasicEffect(GraphicsDevice) { LightingEnabled = false, TextureEnabled = false };
+        handEffect.View = Matrix.Identity;
+        handEffect.Projection = projection;
+        DrawPart(new Vector3(0.26f, 0.64f, 0.3f), new Vector3(0, -0.44f, 0), Color.SteelBlue, pose);
+        DrawPart(new Vector3(0.24f, 0.32f, 0.28f), new Vector3(0, 0.04f, 0), Color.Tan, pose);
+    }
+
+    private void DrawPart(Vector3 scale, Vector3 offset, Color color, Matrix pose)
+    {
+        handEffect.World = Matrix.CreateScale(scale) * Matrix.CreateTranslation(offset) * pose;
+        for (int face = 0; face < FaceShades.Length; face++)
+        {
+            handEffect.DiffuseColor = color.ToVector3() * FaceShades[face] * scene.WorldLight;
+            handModel.DrawRange(handEffect, face * 6, 2);
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            handModel?.Dispose();
+            handEffect?.Dispose();
+        }
+        base.Dispose(disposing);
     }
 }

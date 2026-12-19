@@ -5,7 +5,7 @@ using ModForge.Client.Rendering;
 using ModForge.Client.Scenes;
 using ModForge.Core.Network;
 
-namespace ModForge.Client.Mods.Base;
+namespace BaseMod.Client;
 
 public sealed class Sheep(GameScene scene) : NetworkEntity(scene)
 {

@@ -32,25 +32,84 @@ public sealed class ChunkMesh : IDisposable
     ];
     private static readonly (int x, int y, int z)[] Neighbors =
     [ (0,0,1), (0,0,-1), (-1,0,0), (1,0,0), (0,1,0), (0,-1,0) ];
+    private const int SectionSize = 8;
     private readonly Chunk chunk;
-    private readonly List<(Texture2D texture, VertexBuffer buffer, int count)> batches = new();
+    private readonly Dictionary<(int, int, int), List<Block>> sections = new();
+    private readonly Dictionary<(int, int, int), int> occupied = new();
+    private readonly Dictionary<(int, int, int), List<(Texture2D texture, VertexBuffer buffer, int count)>> batches = new();
 
     public ChunkMesh(Chunk chunk)
     {
         this.chunk = chunk;
-        var blocks = chunk.OfType<Block>()
-            .Where(block => block is IChunkBatchedBlock && block.GetType().IsDefined(typeof(ChunkBatchedAttribute), false)).ToArray();
-        var occupied = blocks.Select(block => ((int)block.Position.X, (int)block.Position.Y, (int)block.Position.Z)).ToHashSet();
+        foreach (var block in chunk.OfType<Block>()
+            .Where(block => block is IChunkBatchedBlock && block.GetType().IsDefined(typeof(ChunkBatchedAttribute), false)))
+            AddBlock(block);
+        foreach (var section in sections.Keys) RebuildSection(section);
+    }
+
+    private static (int, int, int) Position(Block block) =>
+        ((int)block.Position.X, (int)block.Position.Y, (int)block.Position.Z);
+
+    private (int, int, int) Section((int x, int y, int z) position) =>
+        ((int)Math.Floor((position.x - chunk.Octree.Bounds.Min.X) / SectionSize),
+         (int)Math.Floor((position.y - chunk.Octree.Bounds.Min.Y) / SectionSize),
+         (int)Math.Floor((position.z - chunk.Octree.Bounds.Min.Z) / SectionSize));
+
+    private void AddBlock(Block block)
+    {
+        var position = Position(block);
+        var section = Section(position);
+        if (!sections.TryGetValue(section, out var blocks)) sections[section] = blocks = new();
+        blocks.Add(block);
+        occupied[position] = occupied.GetValueOrDefault(position) + 1;
+    }
+
+    private void RemoveBlock(Block block)
+    {
+        var position = Position(block);
+        var section = Section(position);
+        if (sections.TryGetValue(section, out var blocks) && blocks.Remove(block))
+        {
+            if (blocks.Count == 0) sections.Remove(section);
+            if (--occupied[position] == 0) occupied.Remove(position);
+        }
+    }
+
+    internal void ApplyChange(Block removed, Block added)
+    {
+        var affected = new HashSet<(int, int, int)>();
+        void Mark(Block block)
+        {
+            if (block == null) return;
+            var (x, y, z) = Position(block);
+            affected.Add(Section((x, y, z)));
+            // Faces on either side of a section boundary depend on the same occupancy.
+            foreach (var (dx, dy, dz) in Neighbors)
+                affected.Add(Section((x + dx, y + dy, z + dz)));
+        }
+        Mark(removed);
+        Mark(added);
+        if (removed != null) RemoveBlock(removed);
+        if (added != null) AddBlock(added);
+        foreach (var section in affected) RebuildSection(section);
+    }
+
+    private void RebuildSection((int, int, int) section)
+    {
+        if (batches.Remove(section, out var oldBatches))
+            foreach (var (_, buffer, _) in oldBatches) buffer.Dispose();
+        if (!sections.TryGetValue(section, out var blocks)) return;
         var vertices = new Dictionary<Texture2D, List<VertexPositionTexture>>();
         foreach (var block in blocks)
         {
-            var texture = ((IChunkBatchedBlock)block).GetChunkTexture();
-            if (!vertices.TryGetValue(texture, out var batch)) vertices[texture] = batch = new();
+            var texturedBlock = (IChunkBatchedBlock)block;
             var position = block.Position;
             for (int face = 0; face < Neighbors.Length; face++)
             {
                 var neighbor = Neighbors[face];
-                if (occupied.Contains(((int)position.X + neighbor.x, (int)position.Y + neighbor.y, (int)position.Z + neighbor.z))) continue;
+                if (occupied.ContainsKey(((int)position.X + neighbor.x, (int)position.Y + neighbor.y, (int)position.Z + neighbor.z))) continue;
+                var texture = texturedBlock.GetChunkTexture(face);
+                if (!vertices.TryGetValue(texture, out var batch)) vertices[texture] = batch = new();
                 for (int index = 0; index < 6; index++)
                 {
                     var vertex = Cube[Indices[face * 6 + index]];
@@ -58,13 +117,15 @@ public sealed class ChunkMesh : IDisposable
                 }
             }
         }
+        var sectionBatches = new List<(Texture2D texture, VertexBuffer buffer, int count)>();
         foreach (var (texture, batch) in vertices)
         {
             if (batch.Count == 0) continue;
             var buffer = new VertexBuffer(chunk.GraphicsDevice, typeof(VertexPositionTexture), batch.Count, BufferUsage.WriteOnly);
             buffer.SetData(batch.ToArray());
-            batches.Add((texture, buffer, batch.Count));
+            sectionBatches.Add((texture, buffer, batch.Count));
         }
+        if (sectionBatches.Count > 0) batches.Add(section, sectionBatches);
     }
 
     public void Draw()
@@ -79,7 +140,8 @@ public sealed class ChunkMesh : IDisposable
         effect.View = scene.Camera.View;
         effect.Projection = scene.Camera.Projection;
         effect.DiffuseColor = new Vector3(scene.WorldLight);
-        foreach (var (texture, buffer, count) in batches)
+        foreach (var section in batches.Values)
+        foreach (var (texture, buffer, count) in section)
         {
             effect.Texture = texture;
             chunk.GraphicsDevice.SetVertexBuffer(buffer);
@@ -93,6 +155,7 @@ public sealed class ChunkMesh : IDisposable
 
     public void Dispose()
     {
-        foreach (var (_, buffer, _) in batches) buffer.Dispose();
+        foreach (var section in batches.Values)
+            foreach (var (_, buffer, _) in section) buffer.Dispose();
     }
 }

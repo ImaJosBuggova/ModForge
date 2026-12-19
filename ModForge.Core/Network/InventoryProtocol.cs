@@ -3,9 +3,11 @@ using System.Text;
 
 namespace ModForge.Core.Network;
 
-public sealed record InventorySlot(string ItemId, int Count);
+public sealed record InventorySlot(string ItemId, int Count, int? Durability = null);
 
 public sealed record InventoryState(int PlayerId, bool ReadOnly, InventorySlot?[] Slots);
+
+public enum EquipmentKind { Helmet, Chest, Legs, Boots, Necklace, Ring }
 
 public static class InventoryProtocol
 {
@@ -13,15 +15,25 @@ public static class InventoryProtocol
     public const byte OperationCode = 10;
     public const byte InspectCode = 11;
     public const byte Swap = 1;
-    public const int SlotCount = 30;
+    public const int StorageSlotCount = 30;
+    public const int EquipmentSlotCount = 7;
+    public const int SlotCount = StorageSlotCount + EquipmentSlotCount;
     public const int MaxItemIdBytes = 128;
     public const int MaxStack = 9999;
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
+    public static EquipmentKind? EquipmentAt(int slot) => slot switch
+    {
+        30 => EquipmentKind.Helmet, 31 => EquipmentKind.Chest, 32 => EquipmentKind.Legs,
+        33 => EquipmentKind.Boots, 34 => EquipmentKind.Necklace,
+        35 or 36 => EquipmentKind.Ring, _ => null
+    };
+
     public static bool IsValidItem(InventorySlot item)
     {
         if (item == null || string.IsNullOrWhiteSpace(item.ItemId) || item.ItemId.Any(char.IsControl) ||
-            item.Count < 1 || item.Count > MaxStack) return false;
+            item.Count < 1 || item.Count > MaxStack ||
+            (item.Durability.HasValue && (item.Durability <= 0 || item.Count != 1))) return false;
         try { return Utf8.GetByteCount(item.ItemId) <= MaxItemIdBytes; }
         catch (EncoderFallbackException) { return false; }
     }
@@ -46,13 +58,24 @@ public static class InventoryProtocol
             writer.Write((byte)id.Length);
             writer.Write(id);
         }
+        var durable = state.Slots.Select((slot, index) => (slot, index))
+            .Where(entry => entry.slot?.Durability != null).ToArray();
+        if (durable.Length > 0)
+        {
+            writer.Write((byte)durable.Length);
+            foreach (var (slot, index) in durable)
+            {
+                writer.Write((byte)index);
+                writer.Write(slot!.Durability!.Value);
+            }
+        }
         return stream.ToArray();
     }
 
     public static bool TryDeserialize(byte[] data, out InventoryState? state)
     {
         state = null;
-        if (data == null || data.Length < 6 || data.Length > 6 + SlotCount * (6 + MaxItemIdBytes)) return false;
+        if (data == null || data.Length < 6 || data.Length > 7 + SlotCount * (11 + MaxItemIdBytes)) return false;
         int playerId = BinaryPrimitives.ReadInt32LittleEndian(data);
         int readOnly = data[4], count = data[5], offset = 6;
         if (playerId <= 0 || readOnly > 1 || count > SlotCount) return false;
@@ -75,7 +98,20 @@ public static class InventoryProtocol
             }
         }
         catch (DecoderFallbackException) { return false; }
-        if (offset != data.Length) return false;
+        if (offset < data.Length)
+        {
+            int durableCount = data[offset++];
+            if (durableCount == 0 || durableCount > count || data.Length - offset != durableCount * 5) return false;
+            for (int i = 0; i < durableCount; i++)
+            {
+                int slot = data[offset++];
+                int durability = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(offset, 4));
+                offset += 4;
+                if (slot >= SlotCount || slots[slot] is not { Count: 1, Durability: null } entry || durability <= 0)
+                    return false;
+                slots[slot] = entry with { Durability = durability };
+            }
+        }
         state = new InventoryState(playerId, readOnly == 1, slots);
         return true;
     }

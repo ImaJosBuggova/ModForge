@@ -11,6 +11,7 @@ public static class BlockInteractionProtocol
     public const byte RequestCode = 18;
     public const byte UpdateCode = 19;
     public const byte UnloadCode = 22;
+    public const int RequestSize = 15;
     public const byte Mine = 0;
     public const byte Place = 1;
     public const int MaxCoordinate = 10_000_000;
@@ -27,8 +28,8 @@ public static class BlockInteractionProtocol
     public static bool TryReadRequest(byte[] data, out BlockInteractionRequest request)
     {
         request = default;
-        if (data == null || data.Length != 15 || data[0] > Place || data[13] > 5 ||
-            data[14] >= InventoryProtocol.SlotCount) return false;
+        if (data == null || data.Length != RequestSize || data[0] > Place || data[13] > 5 ||
+            data[14] >= InventoryProtocol.StorageSlotCount) return false;
         int x = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(1, 4));
         int y = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(5, 4));
         int z = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(9, 4));
@@ -39,7 +40,7 @@ public static class BlockInteractionProtocol
 
     public static byte[] WriteRequest(BlockInteractionRequest request)
     {
-        var data = new byte[15];
+        var data = new byte[RequestSize];
         data[0] = request.Action;
         BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(1, 4), request.X);
         BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(5, 4), request.Y);

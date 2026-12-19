@@ -128,9 +128,16 @@ class ServerTrackingTests(ServerFixture):
             send_packet(alice, 1, struct.pack("<3i", *coordinates))
         send_packet(alice, 8, b"chunk-range-check")
         receive(alice, 0, lambda payload: b"chunk-range-check" in payload)
-        with sqlite3.connect(self.database) as database:
-            chunks = set(database.execute("SELECT X, Y, Z FROM Chunks"))
-        self.assertTrue({(2, 1, 0), (20, 1, -20), (-20, 1, 20)}.issubset(chunks))
+        expected = {(2, 1, 0), (20, 1, -20), (-20, 1, 20)}
+        deadline = time.monotonic() + 5
+        chunks = set()
+        while time.monotonic() < deadline:
+            with sqlite3.connect(self.database) as database:
+                chunks = set(database.execute("SELECT X, Y, Z FROM Chunks"))
+            if expected.issubset(chunks):
+                break
+            time.sleep(0.02)
+        self.assertTrue(expected.issubset(chunks))
         self.assertNotIn((21, 1, 0), chunks)
         self.assertNotIn((0, 2, 0), chunks)
 
@@ -227,6 +234,21 @@ class ServerTrackingTests(ServerFixture):
             position = db.execute("SELECT PositionX, PositionY FROM Players WHERE Username='Runner'").fetchone()
         self.assertAlmostEqual(position[0], 9.5)
         self.assertAlmostEqual(position[1], 0.6, places=5)
+
+    def test_sprint_after_one_second_delay_is_not_rejected(self):
+        self.seed("Runner", 0, 0.6, 0)
+        runner, _, _ = self.connect("Runner")
+        time.sleep(1.05)
+        transform(runner, 7.5, 0.6, 0)
+        deadline = time.monotonic() + 5
+        position = None
+        while time.monotonic() < deadline:
+            with sqlite3.connect(self.database) as db:
+                position = db.execute("SELECT PositionX FROM Players WHERE Username='Runner'").fetchone()
+            if position and math.isclose(position[0], 7.5):
+                break
+            time.sleep(0.02)
+        self.assertAlmostEqual(position[0], 7.5)
 
     def test_movement_validation_correction_and_reconnect(self):
         alice, initial, health = self.connect("Alice")

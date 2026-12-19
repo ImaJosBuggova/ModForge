@@ -78,7 +78,11 @@ static class Test
             Transform = new PlayerTransformData { PositionY = 1, RotationY = -MathF.PI / 2 } };
         connection.VisibleSleepers.UnionWith(new[] { sleeperId, deadId, farId });
         Server.Players.TryAdd(connection, 0);
-        var service = new InventoryService(factory, new WorldGeometry(factory, new TestWorld(false)));
+        var registry = new BlockRegistry();
+        registry.RegisterEquipmentItem(new TestEquipment("test:helm", EquipmentKind.Helmet));
+        registry.RegisterEquipmentItem(new TestEquipment("test:helm2", EquipmentKind.Helmet));
+        registry.RegisterEquipmentItem(new TestEquipment("test:ring", EquipmentKind.Ring));
+        var service = new InventoryService(factory, new WorldGeometry(factory, new TestWorld(false)), registry);
         service.SendInitial(connection);
         var initial = State(client, false);
         Check(initial.PlayerId == observerId && initial.Slots[0]?.ItemId == "base:survey" &&
@@ -90,13 +94,13 @@ static class Test
         service.HandlePacket(connection, new NetworkPacket(10, [1, 1, 10]));
         moved = State(client, false);
         Check(moved.Slots[1]?.ItemId == "base:survey" && moved.Slots[10]?.ItemId == "base:clock", "Swap occupied slots");
-        foreach (byte[] invalid in new byte[][] { [], [1], [1, 0, 30], [2, 0, 1], [1, 0, 1, 0] })
+        foreach (byte[] invalid in new byte[][] { [], [1], [1, 0, 37], [2, 0, 1], [1, 0, 1, 0] })
         {
             service.HandlePacket(connection, new NetworkPacket(10, invalid));
             NoPacket(client);
         }
         factory = new DbFactory(path);
-        service = new InventoryService(factory, new WorldGeometry(factory, new TestWorld(false)));
+        service = new InventoryService(factory, new WorldGeometry(factory, new TestWorld(false)), registry);
         service.SendInitial(connection);
         moved = State(client, false);
         Check(moved.Slots[1]?.ItemId == "base:survey" && moved.Slots[10]?.ItemId == "base:clock", "Restart persistence");
@@ -112,6 +116,47 @@ static class Test
         Check(!service.Give("missing", new InventorySlot("plugin:custom", 1)) &&
             !service.Give("observer", new InventorySlot("plugin:custom", 0)), "Invalid give accepted");
         NoPacket(client);
+
+        Check(service.SetSlot(observerId, 20, new InventorySlot("test:helm", 1)), "Grant helmet");
+        State(client, false);
+        service.HandlePacket(connection, new NetworkPacket(10, [1, 20, 30]));
+        moved = State(client, false);
+        Check(moved.Slots[20] == null && moved.Slots[30]?.ItemId == "test:helm", "Equip into empty slot");
+        Check(service.SetSlot(observerId, 20, new InventorySlot("test:helm2", 1)), "Grant second helmet");
+        State(client, false);
+        service.HandlePacket(connection, new NetworkPacket(10, [1, 20, 30]));
+        moved = State(client, false);
+        Check(moved.Slots[20]?.ItemId == "test:helm" && moved.Slots[30]?.ItemId == "test:helm2", "Swap equipment");
+        service.HandlePacket(connection, new NetworkPacket(10, [1, 1, 30]));
+        moved = State(client, false);
+        Check(moved.Slots[1]?.Count == 10 && moved.Slots[30]?.ItemId == "test:helm2", "Reject mismatched equipment");
+        Check(!service.SetSlot(observerId, 30, new InventorySlot("test:helm", 2)) &&
+              !service.SetSlot(observerId, 31, new InventorySlot("test:helm", 1)) &&
+              !service.SetSlot(observerId, 22, new InventorySlot("test:ring", 2)), "Reject invalid equipment grants");
+        Check(service.SetSlot(observerId, 35, new InventorySlot("test:ring", 1)) &&
+              service.SetSlot(observerId, 36, new InventorySlot("test:ring", 1)), "Both ring slots");
+        State(client, false); State(client, false);
+        Check(service.Give("observer", new InventorySlot("test:ring", 2)), "Give equipment");
+        moved = State(client, false);
+        Check(moved.Slots.Take(InventoryProtocol.StorageSlotCount).Count(slot => slot == new InventorySlot("test:ring", 1)) == 2,
+              "Equipment grants must not stack");
+        Sql(factory, $"INSERT INTO InventorySlots (PlayerId, Slot, ItemId, Count) VALUES ({observerId}, 22, 'test:ring', 2)");
+        service = new InventoryService(new DbFactory(path), new WorldGeometry(factory, new TestWorld(false)), registry);
+        service.SendInitial(connection);
+        moved = State(client, false);
+        Check(moved.Slots[30]?.ItemId == "test:helm2" && moved.Slots[35]?.ItemId == "test:ring" &&
+              moved.Slots[36]?.ItemId == "test:ring", "Equipment persistence");
+        Check(moved.Slots.Take(InventoryProtocol.StorageSlotCount).Count(slot => slot == new InventorySlot("test:ring", 1)) == 4,
+              "Legacy equipment stack migration");
+        Check(!service.SetSlot(observerId, 2, new InventorySlot("test:item", InventoryProtocol.MaxStack + 1)),
+              "Reject oversized stacks");
+        Check(service.SetSlot(observerId, 21, new InventorySlot("test:stack", InventoryProtocol.MaxStack - 1)), "Set near-full stack");
+        State(client, false);
+        Check(service.Give("observer", new InventorySlot("test:stack", 2)), "Give across stack limit");
+        moved = State(client, false);
+        Check(moved.Slots[21]?.Count == InventoryProtocol.MaxStack &&
+              moved.Slots.Take(InventoryProtocol.StorageSlotCount).Any(slot => slot == new InventorySlot("test:stack", 1)),
+              "Stack overflow goes to another storage slot");
 
         foreach (int id in new[] { -1, 0, observerId, deadId, farId, 999999 })
         {
@@ -160,7 +205,7 @@ static class Test
             $"INSERT INTO InventorySlots (PlayerId, Slot, ItemId, Count) SELECT {observerId}, value, 'full:item', 9999 FROM n;");
         Check(!service.Give("observer", new InventorySlot("plugin:custom", 1)), "Full inventory accepted item");
         service.SendInitial(connection);
-        Check(State(client, false).Slots.All(slot => slot == new InventorySlot("full:item", 9999)), "Full inventory changed");
+        Check(State(client, false).Slots.Take(InventoryProtocol.StorageSlotCount).All(slot => slot == new InventorySlot("full:item", 9999)), "Full inventory changed");
         Sql(factory, $"DELETE FROM InventorySlots WHERE PlayerId = {observerId}");
         service.SendInitial(connection);
         Check(State(client, false).Slots.All(slot => slot == null), "Empty inventory must stay empty");
@@ -180,6 +225,11 @@ sealed class TestWorld(bool wall) : WorldGen
             return [new Block { X = 2, Y = 3, Z = 0, Type = "wall" }];
         return [];
     }
+}
+sealed class TestEquipment(string id, EquipmentKind kind) : ModEquipmentItem
+{
+    public override string ItemId => id;
+    public override EquipmentKind EquipmentKind => kind;
 }
 '''
 

@@ -11,18 +11,26 @@ public class MultiplayerScene(ModForge modForge, string message = null) : Scene(
     TextInput ipInput, portInput;
     public override void Initialize()
     {
-        int halfWidth  = GraphicsDevice.Viewport.Width / 2;      // half screen width
+        int halfWidth = Math.Max(1, Math.Min(560, GraphicsDevice.Viewport.Width - 64));
 
-        int x = halfWidth / 2;   // center horizontally
+        int x = (GraphicsDevice.Viewport.Width - halfWidth) / 2;
         int y = (GraphicsDevice.Viewport.Height - 375) / 2;  // center vertically
         Game.IsMouseVisible = true;
         Game.LockMouse = false;
+        Add(new GUIPanel(this)
+        {
+            Bounds = new Rectangle(x - 24, y + 6, halfWidth + 48, 405),
+            BackgroundColor = GUITheme.Surface, BorderColor = GUITheme.Border,
+            BorderThickness = 1, BorderRadius = 14, DrawOrder = -1
+        });
+        Add(new GUIText(this) { Text = "MULTIPLAYER", Bounds = new Rectangle(x, y + 22, halfWidth, 30), Color = new Color(151, 221, 211) });
 
         ipInput = new TextInput(this)
         {
             Bounds = new Rectangle(x, y += 70, halfWidth, 50),
             Text = "127.0.0.1"
         };
+        GUITheme.Style(ipInput);
         Add(ipInput);
 
         portInput = new TextInput(this)
@@ -30,6 +38,7 @@ public class MultiplayerScene(ModForge modForge, string message = null) : Scene(
             Bounds = new Rectangle(x, y += 70, halfWidth, 50),
             Text = "7777"
         };
+        GUITheme.Style(portInput);
         Add(portInput);
 
         var connectBtn = new Button(this)
@@ -37,6 +46,7 @@ public class MultiplayerScene(ModForge modForge, string message = null) : Scene(
             Bounds = new Rectangle(x, y += 70, halfWidth, 50),
             Text = "Connect"
         };
+        GUITheme.Style(connectBtn);
 
         var status = new GUIText(this)
         {
@@ -72,10 +82,17 @@ public class MultiplayerScene(ModForge modForge, string message = null) : Scene(
             Bounds = new Rectangle(x, y += 70, halfWidth, 50),
             Text = "Back"
         };
+        GUITheme.Style(backBtn);
         backBtn.OnClick += () => Game.Scene = new MenuScene(Game);
         Add(backBtn);
         Add(status);
 
         base.Initialize();
+    }
+
+    public override void Draw(GameTime gameTime)
+    {
+        GraphicsDevice.Clear(GUITheme.Background);
+        base.Draw(gameTime);
     }
 }

@@ -26,17 +26,19 @@ else
     throw new ArgumentException("Usage: ModForge.Server [--save <directory> --port <port>]");
 
 var dbFactory = new DbFactory(Path.Combine(saveDir.FullName, "data.db"));
-var worldGenTypeStr = Path.GetFileNameWithoutExtension(saveDir.GetFiles("*.worldgen").FirstOrDefault()?.Name);
-var worldGenType = ModLoader.WorldGenerators().FirstOrDefault(type => type.FullName == worldGenTypeStr)
+var worldGenTypeStr = Path.GetFileNameWithoutExtension(saveDir.GetFiles("*.worldgen").FirstOrDefault()?.Name) ?? string.Empty;
+var worldGenType = ModLoader.ResolveWorldGenerator(worldGenTypeStr)
     ?? throw new InvalidOperationException($"World generator '{worldGenTypeStr}' was not found. Install its server mod in Mods.");
 var worldGen = (WorldGen)Activator.CreateInstance(worldGenType)!;
 var geometry = new WorldGeometry(dbFactory, worldGen);
 var replication = new PlayerReplication(dbFactory, geometry);
-var inventory = new InventoryService(dbFactory, geometry);
+var blockRegistry = BlockRegistry.Create(ModLoader.LoadedAssemblies);
+var inventory = new InventoryService(dbFactory, geometry, blockRegistry);
 Server.Inventory = inventory;
 inventory.InventoryChanged += replication.NotifyInventoryChanged;
 var blocks = new BlockInteractionService(dbFactory, worldGen, inventory,
-    BlockRegistry.Create(ModLoader.LoadedAssemblies), geometry.Invalidate);
+    blockRegistry, geometry.Invalidate);
+var chunkRequests = new ChunkRequestService(dbFactory, worldGen, blocks);
 var entities = new EntityService(dbFactory, geometry, ModLoader.LoadedAssemblies);
 Server.Commands.RegisterEntities(entities, replication.Teleport);
 Server.PlayerDisconnected += _ => replication.RefreshVisibility();
@@ -74,66 +76,15 @@ Server.PacketReceived += (sender, packet) =>
         Server.Commands.HandleMessage(client, packet.Data);
     else if (packet.Code == 1) // GET CHUNK
     {
-        if(client.Player == null) return;
+        if (client.Player == null) return;
         if (packet.Data.Length != 3 * sizeof(int))
         {
             Console.WriteLine($"Invalid chunk request from {client.Player.Username}.");
             return;
         }
-        using var ctx = dbFactory.CreateDbContext();
-        var center = client.Player.GetChunkPosition(WorldSettings.ChunkSize);
-        
         var request = new ChunkRequestData();
         request.Deserialize(packet.Data);
-        int realX = request.X;
-        int realY = request.Y;
-        int realZ = request.Z;
-          if(Math.Abs((double)realX - center.X) > WorldSettings.MaxRenderDistance ||
-              Math.Abs((double)realY - center.Y) > WorldSettings.VerticalChunkRange ||
-              Math.Abs((double)realZ - center.Z) > WorldSettings.MaxRenderDistance) return;
-        var chunk = ctx.Chunks.FirstOrDefault(x => x.X == realX && x.Y == realY && x.Z == realZ);
-        if(chunk == null)
-        {
-            chunk = ctx.Chunks.Add(new Chunk()
-            {
-                X = realX,
-                Y = realY,
-                Z = realZ,
-                Blocks = worldGen.GetChunkBlocks(realX, realY, realZ)
-            }).Entity;
-            ctx.SaveChanges();
-        }
-        
-        var typeList = new List<string>();
-        var blockData = new List<BlockData>();
-        
-        foreach(var block in chunk.Blocks.Where(x => x.Surface))
-        {
-            int typeid = typeList.IndexOf(block.Type);
-            if(typeid == -1)
-            {
-                typeList.Add(block.Type);
-                typeid = typeList.Count - 1;
-            }
-            blockData.Add(new()
-            {
-                X = block.X,
-                Y = block.Y,
-                Z = block.Z,
-                T = (byte)typeid
-            });
-        }
-        //Console.WriteLine($"Sending chunk {chunk.X}, {chunk.Y}, {chunk.Z} with {blockData.Count} blocks to {client.Player.Username}");
-        client.Stream.SendPacket(new (1, new ChunkData
-        {
-            X = realX,
-            Y = realY,
-            Z = realZ,
-            Size = 16,
-            Blocks = [.. blockData],
-            TypeSet = [.. typeList]
-        }.Serialize()));
-        blocks.ChunkSent(client, realX, realY, realZ);
+        chunkRequests.TryQueue(client, request);
     }
     else if(packet.Code == 2)
     {

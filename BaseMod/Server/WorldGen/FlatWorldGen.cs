@@ -1,6 +1,7 @@
+using ModForge.Server;
 using ModForge.Server.Model;
 
-namespace ModForge.Server.World;
+namespace BaseMod.Server;
 
 public class FlatWorldGen : WorldGen
 { 

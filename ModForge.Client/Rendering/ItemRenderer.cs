@@ -29,10 +29,11 @@ public sealed class ItemRenderer(GameScene scene) : IDisposable
 
     public Texture2D GetIcon(Item item)
     {
-        if (item?.BlockType == null) return null;
+        if (item == null) return null;
         if (icons.TryGetValue(item.Id, out var icon)) return icon;
+        if (item.BlockType == null && (item.Model == null || item.Model.Count == 0)) return null;
         var device = scene.GraphicsDevice;
-        var texture = GetBlockTexture(item.BlockType);
+        var texture = item.BlockType != null ? GetBlockTexture(item.BlockType) : null;
         EnsureCreated();
         icon = new RenderTarget2D(device, IconSize, IconSize, false, SurfaceFormat.Color, DepthFormat.Depth16,
             0, RenderTargetUsage.PreserveContents);
@@ -48,8 +49,41 @@ public sealed class ItemRenderer(GameScene scene) : IDisposable
             device.RasterizerState = RasterizerState.CullCounterClockwise;
             device.BlendState = BlendState.Opaque;
             var view = Matrix.CreateLookAt(new Vector3(1, 0.85f, 1) * 3, Vector3.Zero, Vector3.Up);
-            var projection = Matrix.CreateOrthographic(1.9f, 1.9f, 0.1f, 20f);
-            DrawCube(texture, Matrix.Identity, view, projection, Color.White, 1f);
+            if (item.BlockType != null)
+                DrawCube(texture, Matrix.Identity, view, Matrix.CreateOrthographic(1.9f, 1.9f, 0.1f, 20f), Color.White, 1f);
+            else
+            {
+                var min = new Vector3(float.MaxValue);
+                var max = new Vector3(float.MinValue);
+                foreach (var part in item.Model)
+                {
+                    var transform = Matrix.CreateScale(part.Scale) * Matrix.CreateRotationZ(part.RotationZ) *
+                        Matrix.CreateTranslation(part.Offset);
+                    for (int x = -1; x <= 1; x += 2)
+                    for (int y = -1; y <= 1; y += 2)
+                    for (int z = -1; z <= 1; z += 2)
+                    {
+                        var point = Vector3.Transform(new Vector3(x, y, z) * 0.5f, transform);
+                        min = Vector3.Min(min, point);
+                        max = Vector3.Max(max, point);
+                    }
+                }
+                float size = Math.Max(0.1f, (max - min).Length() * 1.35f);
+                var center = (min + max) * 0.5f;
+                effect.TextureEnabled = false;
+                effect.View = view;
+                effect.Projection = Matrix.CreateOrthographic(size, size, 0.1f, 20f);
+                foreach (var part in item.Model)
+                {
+                    effect.World = Matrix.CreateScale(part.Scale) * Matrix.CreateRotationZ(part.RotationZ) *
+                        Matrix.CreateTranslation(part.Offset - center);
+                    foreach (var (start, shade) in Faces)
+                    {
+                        effect.DiffuseColor = part.Color.ToVector3() * shade;
+                        model.DrawRange(effect, start, 2);
+                    }
+                }
+            }
         }
         finally
         {

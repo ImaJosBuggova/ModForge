@@ -7,53 +7,116 @@ using System.Runtime.CompilerServices;
 using Microsoft.Xna.Framework.Graphics;
 using ModForge.Client.Items;
 using ModForge.Client.Rendering;
+using ModForge.Core;
 using ModForge.Core.Network;
 
 namespace ModForge.Client;
 
 public static class ModLoader
 {
+    private const string LegacyBaseBlockPrefix = "ModForge.Client.Mods.Base.";
+    private const string BaseBlockPrefix = "BaseMod.Client.";
+
     public static List<Assembly> Mods { get; private set; } = [];
+    public sealed class DiscoveredMod(string root, string id)
+    {
+        public string Root { get; } = root;
+        public string Id { get; } = id;
+        public string Name => Id;
+        public bool Enabled { get; internal set; }
+        public string Error { get; internal set; }
+        internal List<Assembly> Assemblies { get; } = [];
+        internal List<string> Files { get; } = [];
+    }
+
+    private static readonly List<DiscoveredMod> discoveredMods = [];
+    public static IReadOnlyList<DiscoveredMod> DiscoveredMods => discoveredMods.AsReadOnly();
+
+    private static void RefreshActiveMods()
+    {
+        Mods.Clear();
+        Mods.AddRange(discoveredMods.Where(mod => mod.Enabled && mod.Error == null)
+            .SelectMany(mod => mod.Assemblies).Distinct());
+        items = null;
+        entityTypes = null;
+    }
+
+    public static void SetEnabled(DiscoveredMod mod, bool enabled)
+    {
+        if (!discoveredMods.Contains(mod)) throw new ArgumentException("Mod was not discovered.", nameof(mod));
+        if (enabled && mod.Error != null) throw new InvalidOperationException($"Mod '{mod.Name}' is unavailable: {mod.Error}");
+        if (enabled && mod.Files.Any(file => !File.Exists(file)))
+            throw new InvalidOperationException($"Mod '{mod.Name}' has missing files. Refresh by restarting the client.");
+        ModActivation.SetEnabled(mod.Root, mod.Id, enabled);
+        mod.Enabled = enabled;
+        RefreshActiveMods();
+    }
 
     public static void LoadMods(string modsDirectory)
     {
-        Mods.Clear();
-        items = null;
-        entityTypes = null;
+        discoveredMods.Clear();
+        RefreshActiveMods();
 
         foreach (var directory in new[] { Path.Combine(AppContext.BaseDirectory, "Mods"), Path.GetFullPath(modsDirectory) }.Distinct())
         {
             if (!Directory.Exists(directory)) continue;
+            var disabled = ModActivation.ReadDisabled(directory);
             foreach (var modDirectory in new[] { directory }.Concat(Directory.GetDirectories(directory).OrderBy(path => path, StringComparer.Ordinal)))
             foreach (var modFile in Directory.GetFiles(modDirectory, "*.dll").OrderBy(path => path, StringComparer.Ordinal))
             {
+                string id = ModActivation.IdForFile(directory, modFile);
+                var mod = discoveredMods.FirstOrDefault(entry => entry.Root == directory && entry.Id == id);
+                if (mod == null)
+                {
+                    mod = new DiscoveredMod(directory, id) { Enabled = !disabled.Contains(id) };
+                    discoveredMods.Add(mod);
+                }
+                mod.Files.Add(modFile);
                 try
                 {
                     var assembly = Assembly.LoadFrom(Path.GetFullPath(modFile));
-                    if (!Mods.Contains(assembly)) Mods.Add(assembly);
+                    if (!mod.Assemblies.Contains(assembly)) mod.Assemblies.Add(assembly);
                 }
                 catch (Exception ex)
                 {
+                    mod.Error = ex.Message;
                     Console.WriteLine($"Failed to load mod from {modFile}: {ex.Message}");
                 }
             }
         }
+        RefreshActiveMods();
     }
 
-    public static Type FallbackBlockType => Mods.Select(assembly => assembly.GetType("ModForge.Client.Mods.Base.StoneBlock", false))
+    public static Type FallbackBlockType => Mods.Select(assembly => assembly.GetType("BaseMod.Client.StoneBlock", false))
         .FirstOrDefault(type => type != null && typeof(Blocks.Block).IsAssignableFrom(type) &&
                                 !type.IsAbstract && type.GetConstructor([typeof(GameObject)]) != null)
         ?? typeof(Blocks.BasicBlock);
 
     public static Type ResolveBlockType(string name)
     {
-        var type = Type.GetType(name, false) ?? Mods.Select(assembly => assembly.GetType(name, false)).FirstOrDefault(candidate => candidate != null);
+        string normalizedName = NormalizeLegacyBlockType(name);
+        var type = Type.GetType(normalizedName, false);
+        if (type != null && type.Assembly != typeof(Blocks.Block).Assembly && !Mods.Contains(type.Assembly)) type = null;
+        int separator = normalizedName.IndexOf(',');
+        string typeName = separator < 0 ? normalizedName : normalizedName[..separator].Trim();
+        string assemblyName = separator < 0 ? null : normalizedName[(separator + 1)..].Split(',')[0].Trim();
+        type ??= Mods.Where(assembly => assemblyName == null || assembly.GetName().Name == assemblyName)
+            .Select(assembly => assembly.GetType(typeName, false)).FirstOrDefault(candidate => candidate != null);
         if (type != null && typeof(Blocks.Block).IsAssignableFrom(type) && !type.IsAbstract &&
             type.GetConstructor([typeof(GameObject)]) != null)
             return type;
 
         Console.WriteLine($"Unknown or invalid block type '{name}'; using fallback block.");
         return FallbackBlockType;
+    }
+
+    private static string NormalizeLegacyBlockType(string name)
+    {
+        int assemblySeparator = name.IndexOf(',');
+        string typeName = assemblySeparator < 0 ? name : name[..assemblySeparator].TrimEnd();
+        if (!typeName.StartsWith(LegacyBaseBlockPrefix, StringComparison.Ordinal)) return name;
+        return BaseBlockPrefix + typeName[LegacyBaseBlockPrefix.Length..] +
+               (assemblySeparator < 0 ? string.Empty : name[assemblySeparator..]);
     }
 
     private static Dictionary<string, Item> items;

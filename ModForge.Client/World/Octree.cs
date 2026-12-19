@@ -38,6 +38,18 @@ public class OctreeNode
         }
     }
 
+    public void Remove(Block block)
+    {
+        if (!Bounds.Intersects(block.BoundingBox))
+            return;
+
+        if (IsLeaf)
+            Blocks.Remove(block);
+        else
+            foreach (var child in Children)
+                child.Remove(block);
+    }
+
     void Subdivide()
     {
         Children = new OctreeNode[8];

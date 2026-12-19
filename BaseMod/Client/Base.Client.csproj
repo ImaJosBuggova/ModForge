@@ -8,6 +8,6 @@
     <Reference Include="ModForge.Client" HintPath="$(BaseModHostDirectory)ModForge.Client.dll" Private="false" />
     <Reference Include="ModForge.Core" HintPath="$(BaseModHostDirectory)ModForge.Core.dll" Private="false" />
     <Reference Include="MonoGame.Framework" HintPath="$(BaseModHostDirectory)MonoGame.Framework.dll" Private="false" />
-    <Content Include="../Textures/**/*" Link="Textures/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Textures/**/*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

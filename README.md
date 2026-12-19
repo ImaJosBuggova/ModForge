@@ -76,6 +76,8 @@ dotnet run
 Unesi ime u glavnom izborniku. Za **Multiplayer** zatim unesi IP adresu servera
 i port te klikni **Connect**. Za lokalni server zadane vrijednosti su `127.0.0.1`
 i `7777`. Ime se koristi i u singleplayeru te se sprema u postavke.
+**Mods** prikazuje trenutačno učitane klijentske modove; izbornik ne instalira
+niti uklanja modove.
 Za **Singleplayer** nije potrebno ručno pokrenuti server: odaberi postojeći
 svijet ili napravi novi, a klijent će pokrenuti lokalni server. Iz pauze odaberi
 **Exit world** za spremanje i povratak na popis svjetova. Build klijenta također
@@ -140,8 +142,11 @@ ga javnom internetu.
   koristiti `/summon sheep` ili `/summon sheep 1 2 3` te teleportirati aktivnog
   igrača naredbom `/tp <ime> 1,2,3`.
   Odaberi ih brojkama ili kotačićem i upotrijebi desnim klikom. Tab otvara
-  inventar od 30 slotova; klikom na dva slota itemi se premještaju ili
-  zamjenjuju. Sadržaj čuva server. Operator može dodati item naredbom
+  inventar od 30 slotova i sedam mjesta za opremu (kaciga, oklop, noge,
+  čizme, ogrlica i dva prstena). Klikni item pa odredište ili ga povuci;
+  zauzeti slotovi se zamjenjuju. Server dopušta samo odgovarajuću registriranu
+  opremu, jedan item po mjestu, i čuva sadržaj. Obični stack ima najviše 9999
+  itema, a alati s trajnošću i oprema po jedan. Operator može dodati item naredbom
   `/give base:clock 2` sebi ili `/give <ime igrača> <item-id> [broj]` drugome.
 - Nakon prijave server šalje spremljenu poziciju i pogled; novi igrač započinje
   na `(0, 1, 0)`. Klijent provjerava promjene svakih 0,1 sekundu i šalje novi
@@ -191,8 +196,8 @@ naziv ili tip prijavljuje grešku. Svaki klijentski `GameObject` ima kolekciju
 
 Igrač ima `Health` i `MaxHealth` kao `int` statove. Server upravlja štetom i
 šalje zdravlje vlasniku, a HUD prikazuje primljene vrijednosti. Isti se mehanizam
-može koristiti za druge objekte ili buduće iteme, primjerice
-`stats.Add<int>("Durability", 100)`; trajnost itema još nije implementirana.
+može koristiti za druge objekte. Trajnost alata čuva se zasebno u inventaru;
+server troši alat pri rudarenju, a klijent prikazuje preostalu trajnost.
 
 ## Vremenski Modovi
 
@@ -230,6 +235,12 @@ public sealed class StormEffect : IWeatherEffect
 
 Za vlastiti efekt implementiraj `IWeatherEffect` (`Update`, `Draw`, `Dispose`).
 Klijentski i serverski DLL treba staviti u odgovarajuće `Mods` direktorije.
+Izbornik Mods uključuje i isključuje modove po poddirektoriju (DLL datoteke
+izravno u `Mods` zasebni su modovi). Stanje isključenih modova sprema se u
+`Mods/.modforge-disabled.json`; klijent i server koriste isto stanje samo kada
+učitavaju isti direktorij. Ugrađeni i radni `Mods` direktoriji mogu biti različiti.
+Promjene vrijede za buduće igre i pokretanja servera. Već pokrenutu igru ili
+server treba ponovno pokrenuti: učitani assemblyji ne uklanjaju se iz procesa.
 Server sprema ID i šalje ga klijentima; klijent bez odgovarajućeg efekta ga ne
 prikazuje, a server ne otvara spremljeni svijet kojem nedostaje vremenski mod.
 Upute za dodavanje itema nalaze se u [Base uputama](BaseMod/README.md).
@@ -267,6 +278,12 @@ zapisuju se little-endian; oba kraja trenutačno moraju koristiti isti format.
 | Server → klijent | 12 | `SleepingPlayerData`: ID, ime i položaj uspavanog igrača |
 | Server → klijent | 13 | `SleepingPlayerIdData`: uklanjanje uspavanog igrača iz prikaza |
 | Server → klijent | 14 | `ArrowShotData`: potvrđeni hitac za prikaz strijele |
+
+Inventarski protokol koristi isti zapis i operaciju zamjene: slotovi 0–29 su
+spremište, a 30–36 oprema. Stariji klijenti ne mogu čitati stanje s opremom;
+klijent i server trebaju odgovarajuću verziju. Server modovi registriraju
+opremu implementacijom `ModEquipmentItem` s ID-om i `EquipmentKind`. Base mod
+zasad ne dodaje predmete opreme niti statistike za njih.
 
 Pitch i yaw izraženi su u radijanima. Zahtjevi za chunkove obrađuju se relativno
 prema serverovoj poziciji igrača i trenutačni je raspon jedan chunk u svakom

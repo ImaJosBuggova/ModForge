@@ -4,7 +4,7 @@ using Microsoft.Xna.Framework;
 using ModForge.Client.Items;
 using ModForge.Client.Scenes;
 
-namespace ModForge.Client.Mods.Base;
+namespace BaseMod.Client;
 
 public sealed class SurveyTool : Item
 {
@@ -53,12 +53,28 @@ public sealed class Sword : Item
     public override string Id => "base:sword";
     public override string Name => "Sword";
     public override string Icon => "S";
+    public override int MaxDurability => 100;
     public override Color Color => new(105, 117, 128);
     public override IReadOnlyList<ItemPart> Model =>
     [
         new(new(0.1f, 0.3f, 0.1f), new(0, 0.12f, 0), new(99, 69, 45)),
         new(new(0.32f, 0.07f, 0.12f), new(0, 0.3f, 0), new(102, 110, 117)),
         new(new(0.14f, 0.6f, 0.08f), new(0, 0.62f, 0), new(198, 208, 211))
+    ];
+    public override void Use(GameScene scene) { }
+}
+
+public sealed class Shovel : Item
+{
+    public override string Id => "base:shovel";
+    public override string Name => "Shovel";
+    public override string Icon => "Sh";
+    public override int MaxDurability => 100;
+    public override Color Color => new(105, 117, 128);
+    public override IReadOnlyList<ItemPart> Model =>
+    [
+        new(new(0.09f, 0.65f, 0.09f), new(0, 0.3f, 0), new(99, 69, 45)),
+        new(new(0.28f, 0.32f, 0.08f), new(0, 0.75f, 0), new(198, 208, 211))
     ];
     public override void Use(GameScene scene) { }
 }

@@ -51,9 +51,25 @@ public class DbFactory : IDbContextFactory<GameContext>
                 Slot INTEGER NOT NULL,
                 ItemId TEXT NOT NULL,
                 Count INTEGER NOT NULL,
+                Durability INTEGER NULL,
                 PRIMARY KEY (PlayerId, Slot),
                 FOREIGN KEY (PlayerId) REFERENCES PlayerInventories (PlayerId) ON DELETE CASCADE
             );
+            """;
+        command.ExecuteNonQuery();
+        command.CommandText = "PRAGMA table_info(InventorySlots)";
+        bool hasDurability = false;
+        using (var reader = command.ExecuteReader())
+            while (reader.Read())
+                if (reader.GetString(1) == "Durability") hasDurability = true;
+        if (!hasDurability)
+        {
+            command.CommandText = "ALTER TABLE InventorySlots ADD COLUMN Durability INTEGER NULL";
+            command.ExecuteNonQuery();
+        }
+        command.CommandText = """
+            CREATE INDEX IF NOT EXISTS IX_Chunks_X_Y_Z ON Chunks (X, Y, Z);
+            CREATE INDEX IF NOT EXISTS IX_Blocks_ChunkId_X_Y_Z ON Blocks (ChunkId, X, Y, Z);
             """;
         command.ExecuteNonQuery();
         transaction.Commit();

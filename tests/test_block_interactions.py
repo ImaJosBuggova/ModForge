@@ -59,7 +59,10 @@ static class Probe
         var world = new EmptyWorld();
         var inventory = new InventoryService(factory, new WorldGeometry(factory, world));
         var registry = BlockRegistry.Create([]);
-        registry.Register(new BlockDefinition("ModForge.Client.Mods.Base.StoneBlock", "ModForge.Client.Mods.Base.StoneBlock"));
+        registry.Register(new BlockDefinition("base:stone", "BaseMod.Client.StoneBlock"));
+        registry.Register(new BlockDefinition("base:dirt", "BaseMod.Client.DirtBlock",
+            MiningCategory: BlockMiningCategory.Loose));
+        registry.RegisterMiningTool(new ProbeShovel());
         registry.Register(new BlockDefinition("mod:block", "Example.Mod.Block", 7));
         Check(registry.TryGet("mod:block", out var modBlock) && modBlock.MaxHealth == 7, "mod registry");
         int invalidations = 0;
@@ -78,7 +81,7 @@ static class Probe
         using var unloadedSocket = listener.AcceptTcpClient();
         var unloaded = new NetworkPlayer(unloadedSocket);
         Server.Players.TryAdd(unloaded, 0);
-        string stone = "ModForge.Client.Mods.Base.StoneBlock";
+        string stone = "base:stone";
         Check(inventory.SetSlot(player.Id, 5, new InventorySlot(stone, 2)), "grant failed");
         Receive(client);
         var request = new BlockInteractionRequest(BlockInteractionProtocol.Place, 0, 2, -3, 5, 7);
@@ -136,12 +139,63 @@ static class Probe
         }
         var neighbor = Receive(client);
         Check(BlockInteractionProtocol.TryReadUpdate(neighbor.Data, out var revealed) && revealed!.Z == -3 && revealed.Health == 2, "neighbor reveal");
+        Check(InventoryProtocol.TryDeserialize(Receive(client).Data, out _), "collected block inventory");
         factory = new DbFactory(args[0]);
         using (var context = factory.CreateDbContext())
         {
             var block = context.Blocks.Single();
             Check(block.Z == 13 && block.HealthStat.Value == 2, "restart persistence");
+            block.Type = "ModForge.Client.Mods.Base.DirtBlock";
+            block.Health = 20;
+            context.SaveChanges();
         }
+        Check(inventory.SetSlot(player.Id, 7, new InventorySlot("base:shovel", 1)), "grant shovel");
+        Receive(client);
+        var target = new BlockInteractionRequest(BlockInteractionProtocol.Mine, 0, 2, -3, 5, 7);
+        void Hit(BlockInteractionRequest hit, int health)
+        {
+            connection.LastMineTicks = 0;
+            service.HandlePacket(connection, new(18, BlockInteractionProtocol.WriteRequest(hit)));
+            Check(BlockInteractionProtocol.TryReadUpdate(Receive(client).Data, out var update) &&
+                update!.Health == health, $"mining health should be {health}");
+        }
+        Hit(target with { Slot = 5 }, 19);
+        Hit(target, 15);
+        service.HandlePacket(connection, new(18, BlockInteractionProtocol.WriteRequest(target)));
+        using (var context = factory.CreateDbContext())
+            Check(context.Blocks.Single().Health == 15, "shovel bypassed mining cooldown");
+        Check(inventory.GetSlot(connection, 7) == new InventorySlot("base:shovel", 1), "shovel consumed");
+        Check(inventory.SetSlot(player.Id, 10, new InventorySlot("base:shovel", 1)), "grant stored shovel");
+        Receive(client);
+        Hit(target with { Slot = 10 }, 14);
+        using (var context = factory.CreateDbContext())
+        {
+            var block = context.Blocks.Single();
+            block.Type = "BaseMod.Client.StoneBlock";
+            block.Health = 20;
+            context.SaveChanges();
+        }
+        Hit(target, 19);
+        using (var context = factory.CreateDbContext())
+        {
+            var block = context.Blocks.Single();
+            block.Type = "Unknown.Block";
+            block.Health = 20;
+            context.SaveChanges();
+        }
+        Hit(target, 19);
+        using (var context = factory.CreateDbContext())
+        {
+            var block = context.Blocks.Single();
+            block.Type = "BaseMod.Client.DirtBlock";
+            block.Health = 2;
+            context.SaveChanges();
+        }
+        Hit(target, 0);
+        Check(InventoryProtocol.TryDeserialize(Receive(client).Data, out var collected) &&
+            collected!.Slots[6]!.Count == 21, "shovel-mined block was not collected");
+        using (var context = factory.CreateDbContext())
+            Check(!context.Blocks.Any(), "shovel-mined block was not removed");
         Check(invalidations >= 21, "geometry invalidation");
         Check(!BlockInteractionProtocol.TryReadRequest(new byte[16], out _), "oversized request accepted");
         Check(!BlockInteractionProtocol.TryReadUpdate(new byte[200], out _), "oversized update accepted");
@@ -150,6 +204,12 @@ static class Probe
         Server.Players.TryRemove(unloaded, out _);
         Console.WriteLine("block interaction passed");
     }
+}
+sealed class ProbeShovel : ModMiningTool
+{
+    public override string ItemId => "base:shovel";
+    public override BlockMiningCategory MiningCategory => BlockMiningCategory.Loose;
+    public override int MiningDamage => 4;
 }
 sealed class EmptyWorld : WorldGen
 {

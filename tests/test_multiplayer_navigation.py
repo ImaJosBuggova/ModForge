@@ -71,14 +71,17 @@ sealed class ExitCheck(ModForge.Client.ModForge game, TcpListener listener) : Ga
             input.Invoke(settings, new object[] { new KeyboardState(), new MouseState(screenX, screenY, 0, ButtonState.Released,
                 ButtonState.Released, ButtonState.Released, ButtonState.Released, ButtonState.Released) });
         }
+        var tabs = (TabControl)typeof(GameMenu).GetField("settingsTabs", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(settings);
+        Click(430, 100);
+        if (tabs.SelectedIndex != 1) throw new Exception("Video settings tab was not selected");
         GameSettings.Current.RenderDistance = 2;
-        Click(535, 538);
+        Click(535, 208);
         if (GameSettings.Current.RenderDistance != 3) throw new Exception("Render distance did not increase");
-        Click(367, 538);
-        Click(367, 538);
+        Click(367, 208);
+        Click(367, 208);
         if (GameSettings.Current.RenderDistance != 2) throw new Exception("Render distance fell below minimum");
         GameSettings.Current.RenderDistance = 20;
-        Click(535, 538);
+        Click(535, 208);
         if (GameSettings.Current.RenderDistance != 20) throw new Exception("Render distance exceeded maximum");
         Click(175, 589);
         if (GameSettings.Current.RenderDistance != 2) throw new Exception("Reset did not restore render distance");

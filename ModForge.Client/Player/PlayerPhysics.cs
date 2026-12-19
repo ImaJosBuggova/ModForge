@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using Microsoft.Xna.Framework;
@@ -12,6 +13,9 @@ public class PlayerPhysics(Player player) : GameObject(player)
     public new Player Parent => (Player)base.Parent;
     public GameScene Scene => (GameScene)Parent.Parent;
 
+    private const float MaxCollisionStep = 0.1f;
+    private const int CollisionRefinementSteps = 6;
+    private readonly List<Block> collisionCandidates = [];
     float _verticalVelocity;
 
     const float Gravity = -30f;
@@ -58,21 +62,7 @@ public class PlayerPhysics(Player player) : GameObject(player)
 
     bool MoveVertical(float deltaY)
     {
-        Parent.Position += new Vector3(0, deltaY, 0);
-
-        foreach (var chunk in Scene.OfType<Chunk>().Where(c => c.Octree.Bounds.Intersects(Parent.PlayerBounds)))
-        {
-            var blocks = new List<Block>();
-            chunk.Octree.Query(Parent.PlayerBounds, blocks);
-
-            if (blocks.Any(b => b.BoundingBox.Intersects(Parent.PlayerBounds)))
-            {
-                Parent.Position -= new Vector3(0, deltaY, 0);
-                return true; // hit something
-            }
-        }
-
-        return false;
+        return MoveWithCollisionSteps(new Vector3(0, deltaY, 0));
     }
 
 
@@ -90,9 +80,9 @@ public class PlayerPhysics(Player player) : GameObject(player)
 
         foreach (var chunk in Scene.OfType<Chunk>().Where(c => c.Octree.Bounds.Intersects(feet)))
         {
-            var blocks = new List<Block>();
-            chunk.Octree.Query(feet, blocks);
-            if (blocks.Any(b => b.BoundingBox.Intersects(feet)))
+            collisionCandidates.Clear();
+            chunk.Octree.Query(feet, collisionCandidates);
+            if (collisionCandidates.Any(b => b.BoundingBox.Intersects(feet)))
                 return true;
         }
 
@@ -112,24 +102,53 @@ public class PlayerPhysics(Player player) : GameObject(player)
 
         try
         {
-            Parent.Position += delta;
-
-            foreach (var chunk in Scene.OfType<Chunk>().Where(c => c.Octree.Bounds.Intersects(Parent.PlayerBounds)))
-            {
-                var blocks = new List<Block>();
-                chunk.Octree.Query(Parent.PlayerBounds, blocks);
-
-                if (blocks.Any(b => b.BoundingBox.Intersects(Parent.PlayerBounds)))
-                {
-                    Parent.Position -= delta;
-                    return;
-                }
-            }
+            MoveWithCollisionSteps(delta);
         }
         catch
         {
             Parent.Position = originalPos;
         }
-        
+    }
+
+    bool MoveWithCollisionSteps(Vector3 delta)
+    {
+        float distance = Math.Max(Math.Abs(delta.X), Math.Max(Math.Abs(delta.Y), Math.Abs(delta.Z)));
+        int steps = Math.Max(1, (int)Math.Ceiling(distance / MaxCollisionStep));
+        Vector3 step = delta / steps;
+
+        for (int i = 0; i < steps; i++)
+        {
+            var lastValidPosition = Parent.Position;
+            Parent.Position += step;
+            if (!CollidesWithWorld()) continue;
+            float validFraction = 0;
+            float blockedFraction = 1;
+            for (int refinement = 0; refinement < CollisionRefinementSteps; refinement++)
+            {
+                float fraction = (validFraction + blockedFraction) * 0.5f;
+                Parent.Position = lastValidPosition + step * fraction;
+                if (CollidesWithWorld()) blockedFraction = fraction;
+                else validFraction = fraction;
+            }
+            Parent.Position = lastValidPosition + step * validFraction;
+            return true;
+        }
+
+        return false;
+    }
+
+    bool CollidesWithWorld()
+    {
+        var bounds = Parent.PlayerBounds;
+        foreach (var item in Scene)
+        {
+            if (item is not Chunk chunk || !chunk.Octree.Bounds.Intersects(bounds)) continue;
+            collisionCandidates.Clear();
+            chunk.Octree.Query(bounds, collisionCandidates);
+            foreach (var block in collisionCandidates)
+                if (block.BoundingBox.Intersects(bounds)) return true;
+        }
+
+        return false;
     }
 }

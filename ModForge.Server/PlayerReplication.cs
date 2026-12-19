@@ -72,7 +72,7 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
         var next = Position(transform);
         double elapsed = Math.Min(1, Stopwatch.GetElapsedTime(connection.LastMovementTicks).TotalSeconds);
         connection.LastMovementTicks = Stopwatch.GetTimestamp();
-        connection.MovementCredit = Math.Min(5.75, connection.MovementCredit + elapsed * 7.875);
+        connection.MovementCredit = Math.Min(7.875, connection.MovementCredit + elapsed * 7.875);
         connection.UpCredit = Math.Min(10.5, connection.UpCredit + elapsed * 10.5);
         connection.DownCredit = Math.Min(55.5, connection.DownCredit + elapsed * 55);
         double horizontal = Math.Sqrt(Math.Pow(next.X - old.X, 2) + Math.Pow(next.Z - old.Z, 2));
@@ -150,6 +150,8 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
         bool hit = target != null && attacker.VisiblePlayers.Contains(targetId) && CanTarget(attacker, target,
             action == CombatProtocol.Shoot ? CombatProtocol.BowRange : CombatProtocol.MeleeRange);
         if (action != CombatProtocol.Shoot && !hit) return;
+        if (action == CombatProtocol.Melee && held?.ItemId == CombatProtocol.Sword &&
+            !inventory.TryWearItem(attacker, slot, held)) return;
         if (action == CombatProtocol.Shoot)
         {
             if (!inventory.ConsumeOne(attacker, CombatProtocol.Arrow)) return;

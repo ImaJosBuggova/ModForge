@@ -14,6 +14,7 @@ public sealed class ChunkBatchedAttribute : Attribute;
 public interface IChunkBatchedBlock
 {
     Texture2D GetChunkTexture();
+    Texture2D GetChunkTexture(int face) => GetChunkTexture();
 }
 
 public abstract class Block : Object3D

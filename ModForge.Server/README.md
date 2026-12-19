@@ -4,6 +4,8 @@ Samostalni .NET server za TCP veze, svjetove, chunkove, igrače i spremanje
 podataka u SQLite. Koristi `ModForge.Core` za zajednički mrežni protokol.
 `WorldGen.cs` definira ugovor generatora; konkretni Base generatori nalaze se u
 `BaseMod/Server/WorldGen/` i učitavaju se iz serverskog mod DLL-a.
+Zahtjevi za chunkove obrađuju se u ograničenom worker redu, odvojeno od globalne
+sinkronizacije mrežnih paketa, a promjene blokova koriste lokalni indeks chunk-a.
 
 Build iz korijena repozitorija:
 

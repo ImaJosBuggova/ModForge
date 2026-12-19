@@ -8,7 +8,7 @@ using ModForge.Core.Network;
 
 namespace ModForge.Client.GUI;
 
-public sealed class InventoryController : GameObject
+public sealed class InventoryController : GUIElement
 {
     private readonly GameScene scene;
     private SpriteBatch batch;
@@ -19,8 +19,12 @@ public sealed class InventoryController : GameObject
     private InventoryState viewed;
     private int? pendingInspect;
     private int? selected;
+    private InventorySlot selectedItem;
+    private int? pressedSlot;
     private bool pendingSwap;
     private bool suppressInput;
+    private readonly Item[] slotItems = new Item[InventoryProtocol.SlotCount];
+    private readonly Texture2D[] slotIcons = new Texture2D[InventoryProtocol.SlotCount];
 
     public bool IsOpen { get; private set; }
     public bool BlocksGameplay => IsOpen || suppressInput;
@@ -31,6 +35,7 @@ public sealed class InventoryController : GameObject
         this.scene = scene;
         UpdateOrder = -16;
         DrawOrder = 50;
+        BorderRadius = 6;
     }
 
     protected override void LoadContent()
@@ -49,6 +54,8 @@ public sealed class InventoryController : GameObject
         {
             own = state;
             pendingSwap = false;
+            if (selected is int source && state.Slots[source] != selectedItem)
+                selected = null;
             if (IsOpen && viewed?.ReadOnly != true) viewed = own;
         }
         else if (pendingInspect == state.PlayerId && !scene.IsMenuOpen && scene.Chat?.BlocksGameplay != true &&
@@ -88,6 +95,7 @@ public sealed class InventoryController : GameObject
             bool tab = keyboard.IsKeyDown(Keys.Tab) && previousKeyboard.IsKeyUp(Keys.Tab);
             bool escape = keyboard.IsKeyDown(Keys.Escape) && previousKeyboard.IsKeyUp(Keys.Escape);
             bool pressed = mouse.LeftButton == ButtonState.Pressed && previousMouse.LeftButton == ButtonState.Released;
+            bool released = mouse.LeftButton == ButtonState.Released && previousMouse.LeftButton == ButtonState.Pressed;
             if (IsOpen && (scene.Player.IsDead || scene.IsMenuOpen || tab || escape)) Close();
             else if (!IsOpen && scene.HasInitialState && !scene.Player.IsDead && !scene.IsMenuOpen && scene.Chat?.BlocksGameplay != true)
             {
@@ -96,22 +104,37 @@ public sealed class InventoryController : GameObject
             else if (IsOpen && pressed && viewed?.ReadOnly == false && !pendingSwap)
             {
                 int slot = SlotAt(mouse.Position);
+                pressedSlot = slot >= 0 ? slot : null;
                 if (slot >= 0)
                 {
                     if (selected is int source)
                     {
                         if (source != slot)
-                            pendingSwap = Client.TrySend(new NetworkPacket(InventoryProtocol.OperationCode,
-                                [InventoryProtocol.Swap, (byte)source, (byte)slot]));
-                        selected = null;
+                            Move(source, slot);
+                        else { selected = null; selectedItem = null; }
                     }
-                    else if (viewed.Slots[slot] != null) selected = slot;
+                    else if (viewed.Slots[slot] is { } item) { selected = slot; selectedItem = item; }
                 }
-                else selected = null;
+                else { selected = null; selectedItem = null; }
+            }
+            else if (IsOpen && released && selected is int source && pressedSlot == source && !pendingSwap)
+            {
+                int destination = SlotAt(mouse.Position);
+                if (destination >= 0 && destination != source) Move(source, destination);
+                pressedSlot = null;
             }
         }
         previousKeyboard = keyboard;
         previousMouse = mouse;
+    }
+
+    private void Move(int source, int destination)
+    {
+        pendingSwap = Client.TrySend(new NetworkPacket(InventoryProtocol.OperationCode,
+            [InventoryProtocol.Swap, (byte)source, (byte)destination]));
+        selected = null;
+        selectedItem = null;
+        pressedSlot = null;
     }
 
     public void SleeperRemoved(int playerId)
@@ -124,6 +147,8 @@ public sealed class InventoryController : GameObject
     {
         viewed = state;
         selected = null;
+        selectedItem = null;
+        pressedSlot = null;
         pendingInspect = null;
         IsOpen = true;
         Game.IsMouseVisible = true;
@@ -136,6 +161,8 @@ public sealed class InventoryController : GameObject
         IsOpen = false;
         viewed = null;
         selected = null;
+        selectedItem = null;
+        pressedSlot = null;
         pendingInspect = null;
         suppressInput = true;
         Game.IsMouseVisible = scene.Player.IsDead || scene.IsMenuOpen;
@@ -144,15 +171,19 @@ public sealed class InventoryController : GameObject
     }
 
     private int SlotSize => Math.Max(1, Math.Min(58, Math.Min((GraphicsDevice.Viewport.Width - 48) / 10 - 4,
-        (GraphicsDevice.Viewport.Height - 110) / 3 - 4)));
+        (GraphicsDevice.Viewport.Height - 150) / 4 - 9)));
 
     private Rectangle SlotBounds(int slot)
     {
         int size = SlotSize;
         int width = 10 * (size + 4) - 4;
-        int height = 3 * (size + 4) - 4;
-        return new Rectangle((GraphicsDevice.Viewport.Width - width) / 2 + slot % 10 * (size + 4),
-            (GraphicsDevice.Viewport.Height - height) / 2 + slot / 10 * (size + 4), size, size);
+        int left = (GraphicsDevice.Viewport.Width - width) / 2;
+        int top = Math.Max(48, (GraphicsDevice.Viewport.Height - (4 * size + 72)) / 2);
+        if (slot >= InventoryProtocol.StorageSlotCount)
+            return new Rectangle(left + (width - (7 * (size + 4) - 4)) / 2 +
+                (slot - InventoryProtocol.StorageSlotCount) * (size + 4), top + 20, size, size);
+        return new Rectangle(left + slot % 10 * (size + 4),
+            top + size + 55 + slot / 10 * (size + 4), size, size);
     }
 
     private int SlotAt(Point point)
@@ -165,21 +196,44 @@ public sealed class InventoryController : GameObject
     public override void Draw(GameTime gameTime)
     {
         if (!IsOpen || viewed == null) return;
+        Array.Clear(slotItems);
+        Array.Clear(slotIcons);
+        for (int slot = 0; slot < viewed.Slots.Length; slot++)
+        {
+            if (viewed.Slots[slot] is not { } entry || !ModLoader.TryGetItem(entry.ItemId, out var item))
+                continue;
+            slotItems[slot] = item;
+            slotIcons[slot] = scene.ItemRenderer.GetIcon(item);
+        }
+
         var texture = Utils.BlankTexture(GraphicsDevice);
         batch.Begin();
-        batch.Draw(texture, GraphicsDevice.Viewport.Bounds, Color.Black * 0.72f);
+        batch.Draw(texture, GraphicsDevice.Viewport.Bounds, Color.Black * 0.78f);
         var first = SlotBounds(0);
-        DrawFitted(viewed.ReadOnly ? "Sleeper inventory" : "Inventory", new Vector2(first.X, Math.Max(4, first.Y - 38)),
+        var equipment = SlotBounds(InventoryProtocol.StorageSlotCount);
+        DrawFitted(viewed.ReadOnly ? "SLEEPER INVENTORY" : "INVENTORY", new Vector2(first.X, Math.Max(4, equipment.Y - 55)),
             Math.Max(1, GraphicsDevice.Viewport.Width - 2 * first.X), Color.White);
+        string[] labels = ["Head", "Body", "Legs", "Boots", "Neck", "Ring", "Ring"];
+        for (int i = 0; i < labels.Length; i++)
+        {
+            var bounds = SlotBounds(InventoryProtocol.StorageSlotCount + i);
+            DrawFitted(labels[i], new Vector2(bounds.X, bounds.Y - 19), bounds.Width, new Color(157, 199, 205));
+        }
         int hovered = SlotAt(Mouse.GetState().Position);
         for (int slot = 0; slot < InventoryProtocol.SlotCount; slot++)
         {
             var bounds = SlotBounds(slot);
-            batch.Draw(texture, bounds, slot == selected ? Color.Gold : slot == hovered ? Color.Gray : Color.DimGray);
+            BackgroundColor = slot == hovered ? new Color(50, 80, 90) : new Color(28, 38, 48);
+            BorderColor = slot == selected ? new Color(241, 193, 91) : new Color(90, 133, 145);
+            BorderThickness = slot == selected ? 2 : 1;
+            DrawBackground(batch, bounds);
+            DrawBorder(batch, bounds);
             if (viewed.Slots[slot] is not { } entry) continue;
+            if (slot == selected) continue;
             var inner = new Rectangle(bounds.X + 3, bounds.Y + 3, Math.Max(1, bounds.Width - 6), Math.Max(1, bounds.Height - 6));
-            bool found = ModLoader.TryGetItem(entry.ItemId, out var item);
-            var iconTexture = found ? scene.ItemRenderer.GetIcon(item) : null;
+            var item = slotItems[slot];
+            bool found = item != null;
+            var iconTexture = slotIcons[slot];
             if (iconTexture != null) batch.Draw(iconTexture, inner, Color.White);
             else
             {
@@ -189,6 +243,21 @@ public sealed class InventoryController : GameObject
             if (entry.Count > 1)
                 DrawFitted(entry.Count.ToString(), new Vector2(bounds.X + 5, bounds.Bottom - Math.Min(20, bounds.Height)),
                     Math.Max(1, bounds.Width - 10), Color.White);
+            DrawDurability(batch, texture, bounds, entry, found ? item : null);
+        }
+        if (selected is int picked && viewed.Slots[picked] is { } pickedItem)
+        {
+            var mouse = Mouse.GetState().Position;
+            var cursor = new Rectangle(mouse.X + 8, mouse.Y + 8, SlotSize, SlotSize);
+            if (slotIcons[picked] is { } icon) batch.Draw(icon, cursor, Color.White * 0.9f);
+            else
+            {
+                batch.Draw(texture, cursor, slotItems[picked]?.Color ?? Color.DarkSlateGray);
+                DrawFitted(slotItems[picked]?.Icon ?? "?", new Vector2(cursor.X + 4, cursor.Y + 4), cursor.Width - 8, Color.White);
+            }
+            if (pickedItem.Count > 1)
+                DrawFitted(pickedItem.Count.ToString(), new Vector2(cursor.X + 4, cursor.Bottom - 20), cursor.Width - 8, Color.White);
+            DrawDurability(batch, texture, cursor, pickedItem, slotItems[picked]);
         }
         if (hovered >= 0 && viewed.Slots[hovered] is { } hoveredItem)
         {
@@ -197,7 +266,26 @@ public sealed class InventoryController : GameObject
             DrawFitted(name, new Vector2(first.X, Math.Min(GraphicsDevice.Viewport.Height - 22, bottom + 12)),
                 Math.Max(1, GraphicsDevice.Viewport.Width - 2 * first.X), Color.White);
         }
+        else if (!viewed.ReadOnly)
+        {
+            var bottom = SlotBounds(20).Bottom;
+            DrawFitted("Click or drag items. Equipment requires matching gear.",
+                new Vector2(first.X, Math.Min(GraphicsDevice.Viewport.Height - 22, bottom + 12)),
+                Math.Max(1, GraphicsDevice.Viewport.Width - 2 * first.X), new Color(157, 199, 205));
+        }
         batch.End();
+    }
+
+    internal static void DrawDurability(SpriteBatch batch, Texture2D texture, Rectangle bounds, InventorySlot entry, Item item)
+    {
+        if (entry.Durability is not int durability || item == null || item.MaxDurability <= 0 || bounds.Width < 10 || bounds.Height < 10)
+            return;
+        int width = bounds.Width - 8;
+        float fraction = Math.Clamp((float)durability / item.MaxDurability, 0f, 1f);
+        var bar = new Rectangle(bounds.X + 4, bounds.Bottom - 6, width, 3);
+        batch.Draw(texture, bar, Color.Black);
+        bar.Width = (int)Math.Ceiling(width * fraction);
+        batch.Draw(texture, bar, Color.Lerp(Color.Red, Color.LimeGreen, fraction));
     }
 
     private void DrawFitted(string text, Vector2 position, float width, Color color)

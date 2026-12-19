@@ -8,8 +8,10 @@ using ModForge.Client.Scenes;
 
 namespace ModForge.Client.GUI
 {
-    public class SelectInput(GameObject parent) : Object2D(parent)
+    public class SelectInput : GUIElement
     {
+        public SelectInput(GameObject parent) : base(parent) => BackgroundColor = Color.Black * 0.4f;
+
         public Dictionary<string, object> Values = [];
         public int SelectedIndex = 0;
 
@@ -23,7 +25,11 @@ namespace ModForge.Client.GUI
         private Rectangle _leftButton;
         private Rectangle _rightButton;
 
-        public Texture2D Texture = Utils.BlankTexture(parent.GraphicsDevice);
+        public Texture2D Texture
+        {
+            get => BackgroundTexture ?? Utils.BlankTexture(GraphicsDevice);
+            set => BackgroundTexture = value;
+        }
 
         protected override void LoadContent()
         {
@@ -64,21 +70,21 @@ namespace ModForge.Client.GUI
 
         public override void Draw(GameTime gameTime)
         {
-            if (Values.Count == 0)
-                return;
-
             spriteBatch.Begin();
 
-            // Background (optional)
-            spriteBatch.Draw(
-                texture: Texture,
-                destinationRectangle: Bounds,
-                color: Color.Black * 0.4f
-            );
+            DrawBackground(spriteBatch);
+
+            if (Values.Count == 0)
+            {
+                DrawBorder(spriteBatch);
+                spriteBatch.End();
+                return;
+            }
 
             // Draw buttons
             DrawButton(_leftButton, "<");
             DrawButton(_rightButton, ">");
+            DrawBorder(spriteBatch);
 
             // Draw selected text
             string text = Values.ElementAt(SelectedIndex).Key;
@@ -97,7 +103,7 @@ namespace ModForge.Client.GUI
         private void DrawButton(Rectangle rect, string symbol)
         {
             // Background
-            spriteBatch.Draw(Texture, rect, Color.DarkGray * 0.8f);
+            DrawClippedToBounds(spriteBatch, Texture, rect, Color.DarkGray * 0.8f);
 
             // Centered symbol
             Vector2 size = Font.MeasureString(symbol);

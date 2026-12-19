@@ -1,4 +1,5 @@
 using System.Reflection;
+using ModForge.Core;
 
 namespace ModForge.Server;
 
@@ -9,12 +10,16 @@ public static class ModLoader
 
     public static void LoadMods()
     {
+        assemblies.Clear();
+        assemblies.Add(typeof(WorldGen).Assembly);
         foreach (var directory in new[] { Path.Combine(AppContext.BaseDirectory, "Mods"), Path.GetFullPath("Mods") }.Distinct())
         {
             if (!Directory.Exists(directory)) continue;
+            var disabled = ModActivation.ReadDisabled(directory);
             foreach (var modDirectory in new[] { directory }.Concat(Directory.GetDirectories(directory)))
             foreach (var file in Directory.GetFiles(modDirectory, "*.dll"))
             {
+                if (disabled.Contains(ModActivation.IdForFile(directory, file))) continue;
                 try
                 {
                     var assembly = Assembly.LoadFrom(Path.GetFullPath(file));
@@ -42,4 +47,16 @@ public static class ModLoader
         .Where(type => type.IsClass && !type.IsAbstract && type.IsSubclassOf(typeof(WorldGen)) &&
                        type.GetConstructor(Type.EmptyTypes) != null)
         .ToArray();
+
+    public static Type? ResolveWorldGenerator(string name)
+    {
+        string normalizedName = name switch
+        {
+            "ModForge.Server.World.BaseWorldGen" => "BaseMod.Server.BaseWorldGen",
+            "ModForge.Server.World.FlatWorldGen" => "BaseMod.Server.FlatWorldGen",
+            "ModForge.Server.World.SingleBlockGen" => "BaseMod.Server.SingleBlockGen",
+            _ => name
+        };
+        return WorldGenerators().FirstOrDefault(type => type.FullName == normalizedName);
+    }
 }

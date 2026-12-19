@@ -7,16 +7,19 @@ namespace ModForge.Server;
 
 public sealed class WorldGeometry(DbFactory dbFactory, WorldGen worldGen)
 {
+    private readonly object cacheLock = new();
     private readonly Dictionary<(int, int, int), HashSet<(int, int, int)>> cache = new();
-    private readonly Queue<(int, int, int)> order = new();
+    private readonly Dictionary<(int, int, int), LinkedListNode<(int, int, int)>> orderNodes = new();
+    private readonly LinkedList<(int, int, int)> order = new();
 
     public void Invalidate(int x, int y, int z)
     {
         var key = (x, y, z);
-        if (!cache.Remove(key)) return;
-        var remaining = order.Where(value => value != key).ToArray();
-        order.Clear();
-        foreach (var value in remaining) order.Enqueue(value);
+        lock (cacheLock)
+        {
+            if (!cache.Remove(key) || !orderNodes.Remove(key, out var node)) return;
+            order.Remove(node);
+        }
     }
 
     private bool IsSolid(int x, int y, int z)
@@ -24,18 +27,29 @@ public sealed class WorldGeometry(DbFactory dbFactory, WorldGen worldGen)
         int size = WorldSettings.ChunkSize;
         var key = ((int)Math.Floor((double)x / size), (int)Math.Floor((double)y / size),
             (int)Math.Floor((double)z / size));
-        if (!cache.TryGetValue(key, out var blocks))
+        lock (cacheLock)
         {
-            using var ctx = dbFactory.CreateDbContext();
-            var chunk = ctx.Chunks.Include(c => c.Blocks)
-                .FirstOrDefault(c => c.X == key.Item1 && c.Y == key.Item2 && c.Z == key.Item3);
-            var source = chunk?.Blocks ?? worldGen.GetChunkBlocks(key.Item1, key.Item2, key.Item3);
-            blocks = source.Select(b => ((int)b.X, (int)b.Y, (int)b.Z)).ToHashSet();
-            if (cache.Count >= 256) cache.Remove(order.Dequeue());
-            cache.Add(key, blocks);
-            order.Enqueue(key);
+            if (!cache.TryGetValue(key, out var blocks))
+            {
+                using var ctx = dbFactory.CreateDbContext();
+                var chunk = ctx.Chunks.Include(c => c.Blocks)
+                    .FirstOrDefault(c => c.X == key.Item1 && c.Y == key.Item2 && c.Z == key.Item3);
+                var source = chunk?.Blocks ?? worldGen.GenerateChunkBlocks(key.Item1, key.Item2, key.Item3);
+                blocks = new HashSet<(int, int, int)>();
+                foreach (var block in source)
+                    blocks.Add((block.X, block.Y, block.Z));
+                if (cache.Count >= 256)
+                {
+                    var oldest = order.First!;
+                    cache.Remove(oldest.Value);
+                    orderNodes.Remove(oldest.Value);
+                    order.RemoveFirst();
+                }
+                cache.Add(key, blocks);
+                orderNodes.Add(key, order.AddLast(key));
+            }
+            return blocks.Contains((x - key.Item1 * size, y - key.Item2 * size, z - key.Item3 * size));
         }
-        return blocks.Contains((x - key.Item1 * size, y - key.Item2 * size, z - key.Item3 * size));
     }
 
     public bool Collides(Vector3 feet)

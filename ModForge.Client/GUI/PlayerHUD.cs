@@ -16,6 +16,8 @@ public class PlayerHUD(GameScene scene) : DrawableGameComponent(scene.Game)
     private const int SlotCount = 10;
     private const int SlotSize = 48;
     private const int SlotPadding = 4;
+    private readonly Item[] slotItems = new Item[SlotCount];
+    private readonly Texture2D[] slotIcons = new Texture2D[SlotCount];
     private int lastScrollValue;
     private int selectedSlot;
     private MouseState previousMouse;
@@ -66,6 +68,20 @@ public class PlayerHUD(GameScene scene) : DrawableGameComponent(scene.Game)
 
     public override void Draw(GameTime gameTime)
     {
+        Array.Clear(slotItems);
+        Array.Clear(slotIcons);
+        var inventory = scene.Inventory.Own;
+        if (!scene.Player.IsDead && inventory != null)
+        {
+            for (int slot = 0; slot < SlotCount; slot++)
+            {
+                if (inventory.Slots[slot] is not { } entry) continue;
+                var item = scene.Inventory.ItemAt(slot);
+                slotItems[slot] = item;
+                slotIcons[slot] = scene.ItemRenderer.GetIcon(item);
+            }
+        }
+
         var texture = Utils.BlankTexture(GraphicsDevice);
         int width = GraphicsDevice.Viewport.Width;
         int height = GraphicsDevice.Viewport.Height;
@@ -92,12 +108,12 @@ public class PlayerHUD(GameScene scene) : DrawableGameComponent(scene.Game)
                 int slotX = x + i * (slotSize + SlotPadding);
                 spriteBatch.Draw(texture, new Rectangle(slotX, y, slotSize, slotSize),
                     (i == selectedSlot ? Color.Gold : Color.DarkGray) * 0.85f);
-                var entry = scene.Inventory.Own?.Slots[i];
+                var entry = inventory?.Slots[i];
                 if (entry != null)
                 {
-                    var item = scene.Inventory.ItemAt(i);
+                    var item = slotItems[i];
                     var inner = new Rectangle(slotX + 3, y + 3, Math.Max(0, slotSize - 6), Math.Max(0, slotSize - 6));
-                    var icon = scene.ItemRenderer.GetIcon(item);
+                    var icon = slotIcons[i];
                     if (icon != null) spriteBatch.Draw(icon, inner, Color.White);
                     else
                     {
@@ -106,6 +122,7 @@ public class PlayerHUD(GameScene scene) : DrawableGameComponent(scene.Game)
                     }
                     if (entry.Count > 1)
                         DrawFitted(entry.Count.ToString(), new Vector2(slotX + slotSize / 2f, y + slotSize - 8), Math.Max(1, slotSize - 8), Color.White);
+                    InventoryController.DrawDurability(spriteBatch, texture, new Rectangle(slotX, y, slotSize, slotSize), entry, item);
                 }
             }
             if (SelectedItem is { } selected)

@@ -5,17 +5,25 @@ using System;
 
 namespace ModForge.Client.GUI
 {
-    public class TextInput(GameObject parent) : Object2D(parent)
+    public class TextInput : GUIElement
     {
+        public TextInput(GameObject parent) : base(parent)
+        {
+            BackgroundColor = new Color(20, 20, 20, 180);
+            BorderThickness = 2;
+        }
+
         public string Text = "";
         public int MaxLength = int.MaxValue;
         public Func<char, bool> CharacterAllowed;
         public event Action<string> TextChanged;
         public SpriteFont Font;
-        public Texture2D rect = Utils.BlankTexture(parent.GraphicsDevice);
+        public Texture2D rect
+        {
+            get => BackgroundTexture ?? Utils.BlankTexture(GraphicsDevice);
+            set => BackgroundTexture = value;
+        }
         public Color TextColor = Color.White;
-        public Color BackgroundColor = new (20, 20, 20, 180);
-        public Color BorderColor = Color.White;
 
         SpriteBatch spriteBatch;
         bool _focused = false;
@@ -80,12 +88,8 @@ namespace ModForge.Client.GUI
         {
             spriteBatch.Begin();
 
-            // background
-            //Texture2D rect = GetWhiteTexture();
-            spriteBatch.Draw(rect, Bounds, BackgroundColor);
-
-            // border
-            DrawBorder(spriteBatch, rect, Bounds, 2, BorderColor);
+            DrawBackground(spriteBatch);
+            DrawBorder(spriteBatch);
 
             // text
             spriteBatch.DrawString(Font, Text, 
@@ -106,14 +110,6 @@ namespace ModForge.Client.GUI
             }
 
             spriteBatch.End();
-        }
-
-        private void DrawBorder(SpriteBatch sb, Texture2D tex, Rectangle rect, int thickness, Color color)
-        {
-            sb.Draw(tex, new Rectangle(rect.Left, rect.Top, rect.Width, thickness), color); // top
-            sb.Draw(tex, new Rectangle(rect.Left, rect.Bottom - thickness, rect.Width, thickness), color); // bottom
-            sb.Draw(tex, new Rectangle(rect.Left, rect.Top, thickness, rect.Height), color); // left
-            sb.Draw(tex, new Rectangle(rect.Right - thickness, rect.Top, thickness, rect.Height), color); // right
         }
 
         protected override void Dispose(bool disposing)
