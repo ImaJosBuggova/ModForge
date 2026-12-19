@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using Microsoft.Xna.Framework.Graphics;
 using ModForge.Client.Items;
 using ModForge.Client.Rendering;
@@ -17,6 +18,8 @@ public static class ModLoader
     public static void LoadMods(string modsDirectory)
     {
         Mods.Clear();
+        items = null;
+        entityTypes = null;
 
         foreach (var directory in new[] { Path.Combine(AppContext.BaseDirectory, "Mods"), Path.GetFullPath(modsDirectory) }.Distinct())
         {
@@ -53,30 +56,55 @@ public static class ModLoader
         return FallbackBlockType;
     }
 
-    public static ItemRegistry CreateItemRegistry()
+    private static Dictionary<string, Item> items;
+
+    public static IReadOnlyCollection<Item> Items => LoadItems().Values;
+
+    public static bool TryGetItem(string id, out Item item) => LoadItems().TryGetValue(id, out item);
+
+    private static Dictionary<string, Item> LoadItems()
     {
-        var registry = new ItemRegistry();
-        var types = GetModTypes();
-        foreach (var type in types.Where(type => IsConstructible(type, typeof(IItemProvider), Type.EmptyTypes)))
+        if (items != null) return items;
+        var result = new Dictionary<string, Item>(StringComparer.Ordinal);
+        void Add(Item item)
         {
-            try { ((IItemProvider)Activator.CreateInstance(type)).RegisterItems(registry); }
-            catch (Exception exception)
-            {
-                Console.WriteLine($"Failed to register items from {type.FullName}: {exception.Message}");
-            }
+            if (string.IsNullOrWhiteSpace(item.Id) || string.IsNullOrWhiteSpace(item.Name) || string.IsNullOrWhiteSpace(item.Icon))
+                throw new ArgumentException("Items require an ID, name and icon.");
+            if (!result.TryAdd(item.Id, item)) throw new ArgumentException($"An item with ID '{item.Id}' is already registered.");
         }
-        var registeredTypes = registry.Items.Select(item => item.GetType()).ToHashSet();
-        foreach (var type in types.Where(type => IsConstructible(type, typeof(ItemDefinition), Type.EmptyTypes)))
+        foreach (var type in GetModTypes().Where(type => IsConstructible(type, typeof(Item), Type.EmptyTypes)))
         {
-            if (registeredTypes.Contains(type)) continue;
-            try { registry.Register((ItemDefinition)Activator.CreateInstance(type)); }
-            catch (Exception exception)
-            {
-                Console.WriteLine($"Failed to register item {type.FullName}: {exception.Message}");
-            }
+            try { Add((Item)Activator.CreateInstance(type)); }
+            catch (Exception exception) { Console.WriteLine($"Failed to register item {type.FullName}: {exception.Message}"); }
         }
-        BlockItems.Register(registry);
-        return registry;
+        foreach (var item in BlockItems.Create())
+        {
+            try { Add(item); }
+            catch (ArgumentException exception) { Console.WriteLine($"Failed to register block item {item.Id}: {exception.Message}"); }
+        }
+        return items = result;
+    }
+
+    private static Dictionary<byte, Type> entityTypes;
+
+    public static Type ResolveEntityType(byte kind)
+    {
+        if (entityTypes == null)
+        {
+            var result = new Dictionary<byte, Type>();
+            foreach (var type in GetModTypes().Where(type => IsConstructible(type, typeof(Entities.NetworkEntity), [typeof(Scenes.GameScene)])))
+            {
+                try
+                {
+                    var entity = (Entities.NetworkEntity)RuntimeHelpers.GetUninitializedObject(type);
+                    if (!result.TryAdd(entity.Kind, type))
+                        Console.WriteLine($"Entity kind {entity.Kind} is already registered; skipping {type.FullName}.");
+                }
+                catch (Exception exception) { Console.WriteLine($"Failed to register entity {type.FullName}: {exception.Message}"); }
+            }
+            entityTypes = result;
+        }
+        return entityTypes.GetValueOrDefault(kind);
     }
 
     public static void RegisterWeatherEffects(WeatherRenderer renderer)

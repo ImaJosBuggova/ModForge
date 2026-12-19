@@ -5,9 +5,9 @@ using ModForge.Client.Rendering;
 using ModForge.Client.Scenes;
 using ModForge.Core.Network;
 
-namespace ModForge.Client.Player;
+namespace ModForge.Client.Entities;
 
-public sealed class RemotePlayer(GameScene scene, PlayerStateData state, bool sleeping = false) : Object3D(scene)
+public sealed class RemotePlayer(GameScene scene, PlayerStateData state, bool sleeping = false) : Entity(scene)
 {
     private BlockModelRenderer renderer;
     private BasicEffect effect;
@@ -20,7 +20,7 @@ public sealed class RemotePlayer(GameScene scene, PlayerStateData state, bool sl
     private string heldItemId = "";
     public int Id { get; } = state.Id;
     public string Username { get; } = state.Username;
-    public BoundingBox Bounds => new(Position + new Vector3(-0.3f, 0, -0.3f),
+    public override BoundingBox Bounds => new(Position + new Vector3(-0.3f, 0, -0.3f),
         Position + new Vector3(0.3f, 1.9f, 0.3f));
 
     public override void Initialize()
@@ -73,24 +73,13 @@ public sealed class RemotePlayer(GameScene scene, PlayerStateData state, bool sl
         var eyeSize = sleeping ? new Vector3(0.1f, 0.02f, 0.02f) : new Vector3(0.08f, 0.08f, 0.02f);
         Part(eyeSize, new(-0.12f, 0.04f, -0.255f), Color.Black, Matrix.Identity, head);
         Part(eyeSize, new(0.12f, 0.04f, -0.255f), Color.Black, Matrix.Identity, head);
-        if (!sleeping && !string.IsNullOrEmpty(heldItemId))
+        if (!sleeping && !string.IsNullOrEmpty(heldItemId) && ModLoader.TryGetItem(heldItemId, out var held))
         {
-            var hand = Matrix.CreateRotationX(swing + pitch * 0.4f) *
+            // The held item tips forward and down while attacking.
+            float attack = hitRemaining > 0 ? MathF.Sin(MathHelper.Pi * (1 - hitRemaining / 0.3f)) * 1.3f : 0f;
+            var hand = Matrix.CreateRotationX(swing - attack + pitch * 0.4f) *
                 Matrix.CreateTranslation(-0.42f, 0.7f, -0.14f) * body;
-            if (heldItemId == CombatProtocol.Sword)
-            {
-                Part(new(0.1f, 0.3f, 0.1f), new(0, 0.12f, 0), new Color(99, 69, 45), Matrix.Identity, hand);
-                Part(new(0.32f, 0.07f, 0.12f), new(0, 0.3f, 0), new Color(102, 110, 117), Matrix.Identity, hand);
-                Part(new(0.14f, 0.6f, 0.08f), new(0, 0.62f, 0), new Color(198, 208, 211), Matrix.Identity, hand);
-            }
-            else if (heldItemId == CombatProtocol.Bow)
-            {
-                Part(new(0.09f, 0.65f, 0.1f), new(0, 0.3f, 0), new Color(139, 94, 55), Matrix.Identity, hand);
-                Part(new(0.08f, 0.3f, 0.09f), new(-0.05f, 0.72f, 0), new Color(139, 94, 55), Matrix.CreateRotationZ(-0.3f), hand);
-                Part(new(0.025f, 0.9f, 0.025f), new(-0.17f, 0.35f, 0), new Color(220, 216, 199), Matrix.Identity, hand);
-            }
-            else
-                Part(new(0.24f, 0.24f, 0.24f), new(0, 0.1f, 0), Color.LightGray, Matrix.Identity, hand);
+            scene.ItemRenderer.DrawHeld(held, hand, 1f, effect.View, effect.Projection, Color.White);
         }
         GraphicsDevice.DepthStencilState = previousDepth;
     }

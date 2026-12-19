@@ -4,7 +4,8 @@ using System.Linq;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using ModForge.Client.GUI;
-using ModForge.Client.Player;
+using PlayerEntity = ModForge.Client.Entities.Player;
+using ModForge.Client.Entities;
 using ModForge.Client.Rendering;
 using ModForge.Client.World;
 using ModForge.Core;
@@ -14,7 +15,7 @@ namespace ModForge.Client.Scenes;
 
 public class GameScene(ModForge modForge) : Scene(modForge)
 {
-    public Player.Player Player { get; private set; }
+    public PlayerEntity Player { get; private set; }
     public PlayerHUD PlayerHUD { get; private set; }
     public InputManager InputManager { get; private set; } = new InputManager(modForge);
     private GameMenu gameMenu;
@@ -23,9 +24,10 @@ public class GameScene(ModForge modForge) : Scene(modForge)
     public SleepingPlayerManager SleepingPlayers { get; private set; }
     private SkyRenderer skyRenderer;
     private FirstPersonHand hand;
+    public ItemRenderer ItemRenderer { get; private set; }
     private ArrowEffects arrowEffects;
     public PlayerVisualFeedback VisualFeedback { get; } = new();
-    public SheepManager Sheep { get; private set; }
+    public EntityManager Entities { get; private set; }
     private int sentRenderDistance;
     public WorldTimeTracker WorldTime { get; } = new();
     public BoundingFrustum ViewFrustum { get; } = new(Matrix.Identity);
@@ -56,11 +58,13 @@ public class GameScene(ModForge modForge) : Scene(modForge)
         DrawOrder = -100;
         skyRenderer = new SkyRenderer(GraphicsDevice);
         ChunkEffect = new BasicEffect(GraphicsDevice) { TextureEnabled = true, LightingEnabled = false };
-        Player = new Player.Player(this) { Position = new Vector3(0, 1, 0) };
+        Player = new PlayerEntity(this) { Position = new Vector3(0, 1, 0) };
+        ItemRenderer = new ItemRenderer(this);
+        ItemRenderer.WarmIcons();
         Inventory = new InventoryController(this);
         Add(Inventory);
         SleepingPlayers = new SleepingPlayerManager(this) { RequestInspect = Inventory.RequestInspect };
-        Sheep = new SheepManager(this);
+        Entities = new EntityManager(this);
         PlayerHUD = new PlayerHUD(this) { DrawOrder = 3, UpdateOrder = -5 };
         InputManager.UpdateOrder = -20;
         Game.Components.Add(InputManager);
@@ -71,6 +75,7 @@ public class GameScene(ModForge modForge) : Scene(modForge)
         Add(WeatherRenderer);
         hand = new FirstPersonHand(this) { DrawOrder = 2 };
         Game.Components.Add(hand);
+        Game.Components.Add(new BlockDamageRenderer(this) { DrawOrder = 1 });
         arrowEffects = new ArrowEffects(this) { DrawOrder = 1 };
         Game.Components.Add(arrowEffects);
         Chat = new GameChat(this);
@@ -91,7 +96,7 @@ public class GameScene(ModForge modForge) : Scene(modForge)
             if (WorldTime.Process(packet)) continue;
             if (Weather.Process(packet)) continue;
             if (arrowEffects.Process(packet)) continue;
-            if (VisualFeedback.Process(packet, players) || Sheep.Process(packet)) continue;
+            if (VisualFeedback.Process(packet, players) || Entities.Process(packet)) continue;
             if (Inventory.Process(packet) || SleepingPlayers.Process(packet)) continue;
             if (BlockInteractionController.Process(packet, ApplyBlockUpdate)) continue;
             if (packet.Code == ChatProtocol.ServerMessage)
@@ -262,6 +267,7 @@ public class GameScene(ModForge modForge) : Scene(modForge)
         if (disposing)
         {
             skyRenderer?.Dispose();
+            ItemRenderer?.Dispose();
             ChunkEffect?.Dispose();
         }
         base.Dispose(disposing);

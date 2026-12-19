@@ -11,7 +11,6 @@ namespace ModForge.Client.GUI;
 public sealed class InventoryController : GameObject
 {
     private readonly GameScene scene;
-    private readonly ItemRegistry items;
     private SpriteBatch batch;
     private SpriteFont font;
     private KeyboardState previousKeyboard;
@@ -26,12 +25,10 @@ public sealed class InventoryController : GameObject
     public bool IsOpen { get; private set; }
     public bool BlocksGameplay => IsOpen || suppressInput;
     public InventoryState Own => own;
-    public ItemRegistry Items => items;
 
-    public InventoryController(GameScene scene, ItemRegistry items = null) : base(scene)
+    public InventoryController(GameScene scene) : base(scene)
     {
         this.scene = scene;
-        this.items = items ?? ModLoader.CreateItemRegistry();
         UpdateOrder = -16;
         DrawOrder = 50;
     }
@@ -72,10 +69,10 @@ public sealed class InventoryController : GameObject
         return true;
     }
 
-    public ItemDefinition ItemAt(int slot)
+    public Item ItemAt(int slot)
     {
         if (own == null || slot < 0 || slot >= own.Slots.Length || own.Slots[slot] is not { } entry) return null;
-        return items.TryGet(entry.ItemId, out var item) ? item : null;
+        return ModLoader.TryGetItem(entry.ItemId, out var item) ? item : null;
     }
 
     public override void Update(GameTime gameTime)
@@ -181,17 +178,21 @@ public sealed class InventoryController : GameObject
             batch.Draw(texture, bounds, slot == selected ? Color.Gold : slot == hovered ? Color.Gray : Color.DimGray);
             if (viewed.Slots[slot] is not { } entry) continue;
             var inner = new Rectangle(bounds.X + 3, bounds.Y + 3, Math.Max(1, bounds.Width - 6), Math.Max(1, bounds.Height - 6));
-            bool found = items.TryGet(entry.ItemId, out var item);
-            batch.Draw(texture, inner, found ? item.Color : Color.DarkSlateGray);
-            string icon = found ? item.Icon : "?";
-            DrawFitted(icon, new Vector2(bounds.X + 5, bounds.Y + 5), Math.Max(1, bounds.Width - 10), Color.White);
+            bool found = ModLoader.TryGetItem(entry.ItemId, out var item);
+            var iconTexture = found ? scene.ItemRenderer.GetIcon(item) : null;
+            if (iconTexture != null) batch.Draw(iconTexture, inner, Color.White);
+            else
+            {
+                batch.Draw(texture, inner, found ? item.Color : Color.DarkSlateGray);
+                DrawFitted(found ? item.Icon : "?", new Vector2(bounds.X + 5, bounds.Y + 5), Math.Max(1, bounds.Width - 10), Color.White);
+            }
             if (entry.Count > 1)
                 DrawFitted(entry.Count.ToString(), new Vector2(bounds.X + 5, bounds.Bottom - Math.Min(20, bounds.Height)),
                     Math.Max(1, bounds.Width - 10), Color.White);
         }
         if (hovered >= 0 && viewed.Slots[hovered] is { } hoveredItem)
         {
-            string name = items.TryGet(hoveredItem.ItemId, out var definition) ? definition.Name : hoveredItem.ItemId;
+            string name = ModLoader.TryGetItem(hoveredItem.ItemId, out var definition) ? definition.Name : hoveredItem.ItemId;
             var bottom = SlotBounds(20).Bottom;
             DrawFitted(name, new Vector2(first.X, Math.Min(GraphicsDevice.Viewport.Height - 22, bottom + 12)),
                 Math.Max(1, GraphicsDevice.Viewport.Width - 2 * first.X), Color.White);

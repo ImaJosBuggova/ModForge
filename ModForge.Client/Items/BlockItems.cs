@@ -1,18 +1,20 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Microsoft.Xna.Framework;
 using ModForge.Client.Blocks;
 using ModForge.Client.Scenes;
+using ModForge.Core;
 
 namespace ModForge.Client.Items;
 
-public interface IBlockItemDefinition { }
+public interface IBlockItem { }
 
 public static class BlockItems
 {
-    public static bool IsBlock(ItemDefinition item) => item is IBlockItemDefinition;
+    public static bool IsBlock(Item item) => item is IBlockItem;
 
-    public static void Register(ItemRegistry registry)
+    public static IEnumerable<Item> Create()
     {
         foreach (var assembly in ModLoader.Mods.Prepend(typeof(Block).Assembly).Distinct())
         {
@@ -26,14 +28,15 @@ public static class BlockItems
                          !type.ContainsGenericParameters && type.FullName != null &&
                          type.GetConstructor([typeof(GameObject)]) != null))
             {
-                if (!registry.TryGet(type.FullName, out _)) registry.Register(new BlockItem(type));
+                yield return new BlockItem(type);
             }
         }
     }
 
-    private sealed class BlockItem(Type type) : ItemDefinition, IBlockItemDefinition
+    private sealed class BlockItem(Type type) : Item, IBlockItem
     {
-        public override string Id => type.FullName;
+        public override Type BlockType => type;
+        public override string Id => ItemIds.ForBlock(type.FullName);
         public override string Name => type.Name.EndsWith("Block", StringComparison.Ordinal) ? type.Name[..^5] : type.Name;
         public override string Icon => "#";
         public override Color Color => Color.White;

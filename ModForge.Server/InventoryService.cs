@@ -15,7 +15,7 @@ public sealed class InventoryService(DbFactory dbFactory, WorldGeometry geometry
     [
         new("base:survey", 1), new("base:clock", 1), new("base:signal", 1),
         new(CombatProtocol.Sword, 1), new(CombatProtocol.Bow, 1), new(CombatProtocol.Arrow, 20),
-        new("ModForge.Client.Mods.Base.DirtBlock", 20)
+        new("base:dirt", 20)
     ];
 
     public void SendInitial(NetworkPlayer player)

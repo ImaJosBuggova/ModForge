@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using ModForge.Client.Rendering;
@@ -19,6 +20,9 @@ public abstract class Block : Object3D
 {
     public BoundingBox BoundingBox { get; private set; }
     public Stat<int> Health => Stats.Get<int>("Health");
+    public int MaxHealth { get; private set; } = 20;
+    // Blocks that are currently below full health, used to draw crack overlays.
+    public static readonly HashSet<Block> Damaged = [];
 
     static BlockModelRenderer renderer;
 
@@ -29,6 +33,12 @@ public abstract class Block : Object3D
     public Block(GameObject parent) : base(parent)
     {
         Stats.Add("Health", 20);
+        Health.StatChanged += (s, e) =>
+        {
+            MaxHealth = Math.Max(MaxHealth, Health.Value);
+            if (Health.Value < MaxHealth) Damaged.Add(this);
+            else Damaged.Remove(this);
+        };
         PositionChanged += (s, e) => updateBoundingBox();
         updateBoundingBox();
     }
@@ -51,6 +61,12 @@ public abstract class Block : Object3D
         Effect.DiffuseColor = Game.Scene is GameScene scene ? new Vector3(scene.WorldLight) : Vector3.One;
 
         renderer.Draw(Effect);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) Damaged.Remove(this);
+        base.Dispose(disposing);
     }
 
     void updateBoundingBox() => BoundingBox = new BoundingBox(

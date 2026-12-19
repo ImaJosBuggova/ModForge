@@ -16,6 +16,7 @@ To je vizija projekta, a ne opis trenutačno dovršenih mogućnosti.
 - `ModForge.Server` — konzolni server, generatori svijeta, upravljanje igračima
   i SQLite baza za svaki save.
 - `ModForge.Core` — zajednički mrežni paketi, serijalizacija i konfiguracija.
+- `BaseMod` — klijentski i serverski Base plugin, teksture i generatori svijeta.
 - `tests` — integracijski testovi servera, sinkronizacije i borbe.
 - `.vscode` — konfiguracije za build i debug klijenta i servera.
 
@@ -168,7 +169,7 @@ ga javnom internetu.
   u save; pri ponovnoj prijavi mrtvi igrač automatski oživljava na početnoj
   poziciji. Postojeće baze dobivaju stupac za health sa zadanom vrijednošću 20.
 - Klijent i server učitavaju DLL datoteke iz `Mods` direktorija pri pokretanju.
-  Base mod, instalacija i teksture opisani su u [Base uputama](ModForge.Client/Mods/Base/README.md).
+  Base mod, instalacija i teksture opisani su u [Base uputama](BaseMod/README.md).
   Potpuni API za modove još nije implementiran.
 
 Ograničenja: istodobne prijave s istim korisničkim imenom odbijaju se, ali imena
@@ -231,7 +232,7 @@ Za vlastiti efekt implementiraj `IWeatherEffect` (`Update`, `Draw`, `Dispose`).
 Klijentski i serverski DLL treba staviti u odgovarajuće `Mods` direktorije.
 Server sprema ID i šalje ga klijentima; klijent bez odgovarajućeg efekta ga ne
 prikazuje, a server ne otvara spremljeni svijet kojem nedostaje vremenski mod.
-Upute za dodavanje itema nalaze se u [Base uputama](ModForge.Client/Mods/Base/README.md).
+Upute za dodavanje itema nalaze se u [Base uputama](BaseMod/README.md).
 
 ## Mrežni protokol
 

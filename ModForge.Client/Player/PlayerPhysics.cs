@@ -5,7 +5,7 @@ using ModForge.Client.Blocks;
 using ModForge.Client.World;
 using ModForge.Client.Scenes;
 
-namespace ModForge.Client.Player;
+namespace ModForge.Client.Entities;
 
 public class PlayerPhysics(Player player) : GameObject(player)
 {

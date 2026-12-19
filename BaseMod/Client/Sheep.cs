@@ -1,33 +1,31 @@
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
+using ModForge.Client.Entities;
 using ModForge.Client.Rendering;
 using ModForge.Client.Scenes;
 using ModForge.Core.Network;
 
-namespace ModForge.Client.Player;
+namespace ModForge.Client.Mods.Base;
 
-public sealed class SheepRenderer(GameScene scene, EntityStateData state) : Object3D(scene)
+public sealed class Sheep(GameScene scene) : NetworkEntity(scene)
 {
     private BlockModelRenderer renderer;
     private BasicEffect effect;
-    public long Id { get; } = state.Id;
-    public BoundingBox Bounds => new(Position + new Vector3(-0.45f, 0, -1f), Position + new Vector3(0.45f, 1.28f, 0.65f));
+    public override byte Kind => EntityProtocol.Sheep;
+    public override BoundingBox Bounds => new(Position + new Vector3(-0.45f, 0, -1f), Position + new Vector3(0.45f, 1.28f, 0.65f));
 
     public override void Initialize()
     {
         renderer = new BlockModelRenderer(GraphicsDevice);
         effect = new BasicEffect(GraphicsDevice) { LightingEnabled = false };
-        Apply(state);
     }
-
-    public void Apply(EntityStateData data) => Position = new(data.PositionX, data.PositionY, data.PositionZ);
 
     public override void Draw(GameTime gameTime)
     {
         var previousDepth = GraphicsDevice.DepthStencilState;
         GraphicsDevice.DepthStencilState = DepthStencilState.Default;
-        effect.View = scene.Camera.View;
-        effect.Projection = scene.Camera.Projection;
+        effect.View = Scene.Camera.View;
+        effect.Projection = Scene.Camera.Projection;
         var body = Matrix.CreateTranslation(Position);
         Part(new(0.85f, 0.72f, 1.15f), new(0, 0.83f, 0), Color.WhiteSmoke, body);
         Part(new(0.52f, 0.52f, 0.48f), new(0, 1.02f, -0.67f), Color.WhiteSmoke, body);
@@ -43,7 +41,7 @@ public sealed class SheepRenderer(GameScene scene, EntityStateData state) : Obje
 
     private void Part(Vector3 scale, Vector3 offset, Color color, Matrix parent)
     {
-        effect.DiffuseColor = color.ToVector3() * scene.WorldLight;
+        effect.DiffuseColor = color.ToVector3() * Scene.WorldLight;
         effect.World = Matrix.CreateScale(scale) * Matrix.CreateTranslation(offset) * parent;
         renderer.Draw(effect);
     }

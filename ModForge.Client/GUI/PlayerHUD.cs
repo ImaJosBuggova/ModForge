@@ -21,7 +21,7 @@ public class PlayerHUD(GameScene scene) : DrawableGameComponent(scene.Game)
     private MouseState previousMouse;
     private bool respawnRequested;
     public int SelectedSlot => selectedSlot;
-    public ItemDefinition SelectedItem => scene.Inventory.ItemAt(selectedSlot);
+    public Item SelectedItem => scene.Inventory.ItemAt(selectedSlot);
 
     protected override void LoadContent()
     {
@@ -96,8 +96,14 @@ public class PlayerHUD(GameScene scene) : DrawableGameComponent(scene.Game)
                 if (entry != null)
                 {
                     var item = scene.Inventory.ItemAt(i);
-                    spriteBatch.Draw(texture, new Rectangle(slotX + 3, y + 3, Math.Max(0, slotSize - 6), Math.Max(0, slotSize - 6)), item?.Color ?? Color.DarkSlateGray);
-                    DrawFitted(item?.Icon ?? "?", new Vector2(slotX + slotSize / 2f, y + slotSize / 2f), Math.Max(1, slotSize - 8), Color.White);
+                    var inner = new Rectangle(slotX + 3, y + 3, Math.Max(0, slotSize - 6), Math.Max(0, slotSize - 6));
+                    var icon = scene.ItemRenderer.GetIcon(item);
+                    if (icon != null) spriteBatch.Draw(icon, inner, Color.White);
+                    else
+                    {
+                        spriteBatch.Draw(texture, inner, item?.Color ?? Color.DarkSlateGray);
+                        DrawFitted(item?.Icon ?? "?", new Vector2(slotX + slotSize / 2f, y + slotSize / 2f), Math.Max(1, slotSize - 8), Color.White);
+                    }
                     if (entry.Count > 1)
                         DrawFitted(entry.Count.ToString(), new Vector2(slotX + slotSize / 2f, y + slotSize - 8), Math.Max(1, slotSize - 8), Color.White);
                 }

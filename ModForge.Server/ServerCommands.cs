@@ -128,16 +128,16 @@ public sealed class ServerCommands
     private void HandleSummon(string argument, NetworkPlayer? player)
     {
         string[] parts = argument.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length == 0 || !parts[0].Equals("sheep", StringComparison.OrdinalIgnoreCase))
-        { Reply(player, "Usage: /summon sheep [x y z]"); return; }
+        if (entities == null) { Reply(player, "Entities are unavailable."); return; }
+        if (parts.Length == 0 || !entities.TryGetKind(parts[0], out var kind))
+        { Reply(player, $"Usage: /summon <{string.Join('|', entities.Names)}> [x y z]"); return; }
         Vector3 position;
         if (parts.Length == 1 && player?.Player != null && player.HasTransform)
             position = new(player.Transform.PositionX, player.Transform.PositionY, player.Transform.PositionZ);
         else if (!TryPosition(parts[1..], out position))
-        { Reply(player, "Usage: /summon sheep [x y z] (console requires coordinates)"); return; }
-        if (entities == null) { Reply(player, "Entities are unavailable."); return; }
-        if (!entities.SummonSheep(position, out string error)) { Reply(player, error); return; }
-        Reply(player, "Summoned sheep.");
+        { Reply(player, $"Usage: /summon {kind.Name} [x y z] (console requires coordinates)"); return; }
+        if (!entities.Summon(kind, position, out string error)) { Reply(player, error); return; }
+        Reply(player, $"Summoned {kind.Name}.");
     }
 
     private void HandleTeleport(string argument, NetworkPlayer? player)

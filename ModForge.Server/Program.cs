@@ -37,7 +37,7 @@ Server.Inventory = inventory;
 inventory.InventoryChanged += replication.NotifyInventoryChanged;
 var blocks = new BlockInteractionService(dbFactory, worldGen, inventory,
     BlockRegistry.Create(ModLoader.LoadedAssemblies), geometry.Invalidate);
-var entities = new EntityService(dbFactory, geometry);
+var entities = new EntityService(dbFactory, geometry, ModLoader.LoadedAssemblies);
 Server.Commands.RegisterEntities(entities, replication.Teleport);
 Server.PlayerDisconnected += _ => replication.RefreshVisibility();
 Server.PlayerDisconnected += entities.ForgetObserver;

@@ -17,12 +17,8 @@
     <ProjectReference Include="..\ModForge.Core\ModForge.Core.csproj" />
   </ItemGroup>
 
-  <ItemGroup>
-    <Compile Remove="World/BaseWorldGen.cs" />
-  </ItemGroup>
-
   <Target Name="BuildBaseServerMod" AfterTargets="Build" Condition="'$(BuildBaseMods)' != 'false'">
-    <MSBuild Projects="../ModForge.Client/Mods/Base/Server/Base.Server.csproj" Targets="Restore;Build"
+    <MSBuild Projects="../BaseMod/Server/Base.Server.csproj" Targets="Restore;Build"
              RemoveProperties="OutputPath;OutDir"
              Properties="Configuration=$(Configuration);BuildBaseMods=false;BaseModHostDirectory=$(TargetDir);BaseModOutputDirectory=$(TargetDir)Mods/Base/" />
   </Target>

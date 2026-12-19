@@ -6,6 +6,15 @@ Base is distributed as two separate plugins. Build `ModForge.Client` and
 those directories with the corresponding executable when distributing it.
 The client and server also load DLLs directly in `Mods` or in its immediate
 subdirectories, relative to their working directory. Plugins are trusted code.
+The server plugin's generators are kept in `Server/WorldGen`.
+
+## Source layout
+
+- `Client/` contains the client plugin, including `Blocks.cs`, items and entities.
+  These types use client and graphics APIs, so they belong to the client project.
+- `Server/` contains server block definitions and the world generators compiled
+  into the server plugin.
+- `Textures/` contains optional PNG files copied next to the client plugin DLL.
 
 Select `BaseWorldGen` when creating a world. Existing
 `ModForge.Server.World.BaseWorldGen.worldgen` markers and Base block type names
@@ -14,7 +23,7 @@ clients without Base use the built-in basic block as a fallback. With Base
 installed, unknown blocks fall back to Base stone.
 
 Place optional `grass.png`, `dirt.png`, and `stone.png` in the source
-`Textures` directory before building, or next to the installed client DLL in
+`BaseMod/Textures` directory before building, or next to the installed client DLL in
 `Mods/Base/Textures`. Each image covers all faces of its block. Missing or
 unreadable textures use generated solid colors. All clients should install the
 same mods; there is no mod negotiation.
@@ -36,7 +45,7 @@ the clock reports the server-synchronized world time; the signal sends the
 client's position as a normal chat message. Signal coordinates are not verified
 by the server and should not be treated as authoritative.
 
-Client plugins define concrete `ItemDefinition` classes with public parameterless
+Client plugins define concrete `Item` classes with public parameterless
 constructors. The loader discovers them automatically via reflection. Reference
 the client and MonoGame assemblies and put the plugin DLL in a client `Mods`
 directory or one of its immediate children. For example:
@@ -46,7 +55,7 @@ using Microsoft.Xna.Framework;
 using ModForge.Client.Items;
 using ModForge.Client.Scenes;
 
-public sealed class MyItem : ItemDefinition
+public sealed class MyItem : Item
 {
 	public override string Id => "example:my_item";
 	public override string Name => "My item";
@@ -58,7 +67,7 @@ public sealed class MyItem : ItemDefinition
 
 IDs are case-sensitive and must be unique; use a mod-specific prefix. Names and
 icons must be nonempty. Discovery is deterministic by assembly and type name;
-duplicate IDs are skipped. Existing `IItemProvider` plugins remain supported.
+duplicate IDs are skipped. `IItemProvider` and `ItemRegistry` were removed.
 An operator can put an item into inventory with `/give example:my_item` or
 `/give <player name> example:my_item 2`. The HUD uses text icons and a color,
 not item textures.

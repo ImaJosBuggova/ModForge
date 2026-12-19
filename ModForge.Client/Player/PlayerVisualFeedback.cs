@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using ModForge.Core.Network;
 
-namespace ModForge.Client.Player;
+namespace ModForge.Client.Entities;
 
 public sealed class PlayerVisualFeedback
 {

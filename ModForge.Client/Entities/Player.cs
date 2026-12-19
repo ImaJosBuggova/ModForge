@@ -9,9 +9,9 @@ using ModForge.Client.Scenes;
 using ModForge.Client.World;
 using ModForge.Core;
 
-namespace ModForge.Client.Player;
+namespace ModForge.Client.Entities;
 
-public class Player(GameScene scene) : Object3D(scene)
+public class Player(GameScene scene) : Entity(scene)
 {
     public PlayerMovement Movement { get; private set; }
     public PlayerPhysics Physics { get; private set; }
@@ -22,6 +22,8 @@ public class Player(GameScene scene) : Object3D(scene)
 
     BoundingBoxRenderer boundingBoxRenderer;
     BasicEffect boundingBoxEffect;
+
+    public override BoundingBox Bounds => PlayerBounds;
 
     public bool IsDead => Stats.Get<int>("Health").Value <= 0;
 

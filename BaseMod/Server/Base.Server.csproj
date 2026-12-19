@@ -6,7 +6,6 @@
     <AppendTargetFrameworkToOutputPath Condition="'$(BaseModOutputDirectory)' != ''">false</AppendTargetFrameworkToOutputPath>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../../../ModForge.Server/World/BaseWorldGen.cs" Link="BaseWorldGen.cs" />
     <Reference Include="ModForge.Server" HintPath="$(BaseModHostDirectory)ModForge.Server.dll" Private="false" />
     <Reference Include="ModForge.Core" HintPath="$(BaseModHostDirectory)ModForge.Core.dll" Private="false" />
   </ItemGroup>

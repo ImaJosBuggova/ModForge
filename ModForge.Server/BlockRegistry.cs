@@ -1,4 +1,5 @@
 using System.Reflection;
+using ModForge.Core;
 using ModForge.Core.Network;
 
 namespace ModForge.Server;
@@ -8,7 +9,7 @@ public sealed record BlockDefinition(string ItemId, string BlockType, int MaxHea
 public abstract class ModBlock
 {
     public abstract string BlockType { get; }
-    public virtual string ItemId => BlockType;
+    public virtual string ItemId => ItemIds.ForBlock(BlockType);
     public virtual int MaxHealth => 20;
     public virtual bool Opaque => true;
 }
@@ -43,7 +44,7 @@ public sealed class BlockRegistry
     public static BlockRegistry Create(IEnumerable<Assembly> assemblies)
     {
         var registry = new BlockRegistry();
-        registry.Register(new("ModForge.Client.Blocks.BasicBlock", "ModForge.Client.Blocks.BasicBlock"));
+        registry.Register(new(ItemIds.ForBlock("ModForge.Client.Blocks.BasicBlock"), "ModForge.Client.Blocks.BasicBlock"));
         foreach (var assembly in assemblies.Distinct())
         {
             Type[] types;

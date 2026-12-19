@@ -30,11 +30,8 @@
   <ItemGroup>
     <ProjectReference Include="..\ModForge.Core\ModForge.Core.csproj" />
   </ItemGroup>
-  <ItemGroup>
-    <Compile Remove="Mods/Base/**/*.cs" />
-  </ItemGroup>
   <Target Name="BuildBaseClientMod" AfterTargets="Build" Condition="'$(BuildBaseMods)' != 'false'">
-    <MSBuild Projects="Mods/Base/Client/Base.Client.csproj" Targets="Restore;Build"
+    <MSBuild Projects="../BaseMod/Client/Base.Client.csproj" Targets="Restore;Build"
              RemoveProperties="OutputPath;OutDir"
              Properties="Configuration=$(Configuration);BuildBaseMods=false;BaseModHostDirectory=$(TargetDir);BaseModOutputDirectory=$(TargetDir)Mods/Base/" />
   </Target>

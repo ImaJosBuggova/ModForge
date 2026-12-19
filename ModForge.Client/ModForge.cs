@@ -25,6 +25,8 @@ public class ModForge : Game, ICollection<GameObject>
             Clear();
             if(value == null) return;
 
+            // Children are initialized (and registered) before the scene itself, so draw the scene first.
+            value.DrawOrder = int.MinValue;
             Add(value);
             _scene = value;
         }

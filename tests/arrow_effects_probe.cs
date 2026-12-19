@@ -118,7 +118,7 @@ sealed class ProbeScene(ModForge.Client.ModForge game) : Scene(game)
         Check(Math.Abs(distance - 4.7f) < 0.01f, "Remote target must limit the authoritative ray");
         Advance(1);
 
-        var local = new ModForge.Client.Player.Player(scene) { Position = new Vector3(0, 0, -5) };
+        var local = new ModForge.Client.Entities.Player(scene) { Position = new Vector3(0, 0, -5) };
         typeof(GameScene).GetProperty("Player")!.SetValue(scene, local);
         scene.Camera.Position = new Vector3(0, 1.8f, -5);
         shot.TargetId = 999;

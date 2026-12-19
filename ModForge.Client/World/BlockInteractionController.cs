@@ -1,7 +1,8 @@
 using System;
 using Microsoft.Xna.Framework;
 using ModForge.Client.Items;
-using ModForge.Client.Player;
+using ModForge.Client.Entities;
+using PlayerEntity = ModForge.Client.Entities.Player;
 using ModForge.Client.Scenes;
 using ModForge.Core.Network;
 
@@ -33,7 +34,7 @@ public static class BlockInteractionController
 
     private static bool Face(Ray ray, BoundingBox box, out byte face)
     {
-        float near = 0, far = Player.Player.MaxBlockSelectDistance;
+        float near = 0, far = PlayerEntity.MaxBlockSelectDistance;
         int selected = -1;
         for (int axis = 0; axis < 3; axis++)
         {

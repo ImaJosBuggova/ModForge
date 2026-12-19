@@ -11,7 +11,7 @@ using ModForge.Client.World;
 using ModForge.Core;
 using ModForge.Core.Network;
 
-namespace ModForge.Client.Player;
+namespace ModForge.Client.Entities;
 
 public sealed class SleepingPlayerManager(GameScene scene)
 {

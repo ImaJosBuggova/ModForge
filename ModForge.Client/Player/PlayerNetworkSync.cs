@@ -5,7 +5,7 @@ using ModForge.Client.Scenes;
 using ModForge.Core;
 using ModForge.Core.Network;
 
-namespace ModForge.Client.Player;
+namespace ModForge.Client.Entities;
 
 public class PlayerNetworkSync(Player player) : GameObject(player)
 {

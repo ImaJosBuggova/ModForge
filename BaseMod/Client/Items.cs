@@ -1,11 +1,12 @@
 using System;
+using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 using ModForge.Client.Items;
 using ModForge.Client.Scenes;
 
 namespace ModForge.Client.Mods.Base;
 
-public sealed class SurveyTool : ItemDefinition
+public sealed class SurveyTool : Item
 {
     public override string Id => "base:survey";
     public override string Name => "Survey tool";
@@ -19,7 +20,7 @@ public sealed class SurveyTool : ItemDefinition
     }
 }
 
-public sealed class Clock : ItemDefinition
+public sealed class Clock : Item
 {
     public override string Id => "base:clock";
     public override string Name => "World clock";
@@ -33,7 +34,7 @@ public sealed class Clock : ItemDefinition
     }
 }
 
-public sealed class Signal : ItemDefinition
+public sealed class Signal : Item
 {
     public override string Id => "base:signal";
     public override string Name => "Position signal";
@@ -47,25 +48,37 @@ public sealed class Signal : ItemDefinition
     }
 }
 
-public sealed class Sword : ItemDefinition
+public sealed class Sword : Item
 {
     public override string Id => "base:sword";
     public override string Name => "Sword";
     public override string Icon => "S";
     public override Color Color => new(105, 117, 128);
+    public override IReadOnlyList<ItemPart> Model =>
+    [
+        new(new(0.1f, 0.3f, 0.1f), new(0, 0.12f, 0), new(99, 69, 45)),
+        new(new(0.32f, 0.07f, 0.12f), new(0, 0.3f, 0), new(102, 110, 117)),
+        new(new(0.14f, 0.6f, 0.08f), new(0, 0.62f, 0), new(198, 208, 211))
+    ];
     public override void Use(GameScene scene) { }
 }
 
-public sealed class Bow : ItemDefinition
+public sealed class Bow : Item
 {
     public override string Id => "base:bow";
     public override string Name => "Bow";
     public override string Icon => "B";
     public override Color Color => new(131, 92, 54);
+    public override IReadOnlyList<ItemPart> Model =>
+    [
+        new(new(0.09f, 0.65f, 0.1f), new(0, 0.3f, 0), new(139, 94, 55)),
+        new(new(0.08f, 0.3f, 0.09f), new(-0.05f, 0.72f, 0), new(139, 94, 55), -0.3f),
+        new(new(0.025f, 0.9f, 0.025f), new(-0.17f, 0.35f, 0), new(220, 216, 199))
+    ];
     public override void Use(GameScene scene) { }
 }
 
-public sealed class Arrow : ItemDefinition
+public sealed class Arrow : Item
 {
     public override string Id => "base:arrow";
     public override string Name => "Arrow";
