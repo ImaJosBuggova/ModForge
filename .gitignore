@@ -486,3 +486,6 @@ $RECYCLE.BIN/
 
 # Save files
 */Saves/*
+
+# shadow toolchain
+.shadow-toolchain/
