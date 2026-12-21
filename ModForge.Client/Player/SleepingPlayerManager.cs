@@ -86,7 +86,7 @@ public sealed class SleepingPlayerManager(GameScene scene)
             if (hit.HasValue && hit.Value < distance) return;
         }
 
-        PlayerNetworkSync.SendTransform(scene.Player.Position, scene.Camera.Rotation);
+        scene.Player.NetworkSync.SendTransform(scene.Player.Position, scene.Camera.Rotation);
         if (RequestInspect != null) RequestInspect(target.Id);
         else Client.TrySend(new(SleepingPlayerProtocol.OpenInventory, new SleepingPlayerIdData { Id = target.Id }.Serialize()));
     }

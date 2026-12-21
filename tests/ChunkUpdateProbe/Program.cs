@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using ModForge.Client;
@@ -21,6 +22,8 @@ sealed class ChunkCheck(ModForge.Client.ModForge game) : GameComponent(game)
     public override void Update(GameTime time)
     {
         var parent = new GameObject(game);
+        CheckAmbientOcclusion();
+        AmbientOcclusionProbe.Run(game, time);
         var data = new ChunkData
         {
             Size = 16,
@@ -33,6 +36,9 @@ sealed class ChunkCheck(ModForge.Client.ModForge game) : GameComponent(game)
         chunk.ApplyUpdate(new(4, 2, 4, typeof(ProbeBlock).FullName, 20));
         chunk.Update(time);
         var tree = chunk.Octree;
+        var mesh = (ChunkMesh)typeof(Chunk).GetField("mesh", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(chunk)!;
+        var flush = typeof(ChunkMesh).GetMethod("FlushChanges", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        void Flush() => flush.Invoke(mesh, null);
         var initialMeshCalls = BatchedProbeBlock.TextureCalls;
         Check(initialMeshCalls > 0 && chunk.OfType<ProbeBlock>().Count() == 1, "pending update or initial mesh");
 
@@ -56,17 +62,22 @@ sealed class ChunkCheck(ModForge.Client.ModForge game) : GameComponent(game)
         Check(!queried.Contains(newBlock), "removed block remains in octree");
 
         chunk.ApplyUpdate(placed with { Type = typeof(BatchedProbeBlock).FullName });
+        Check(BatchedProbeBlock.TextureCalls == initialMeshCalls, "mesh rebuilt before frame rendering");
+        Flush();
         Check(ReferenceEquals(tree, chunk.Octree) && BatchedProbeBlock.TextureCalls > initialMeshCalls, "batched placement");
         int afterPlacement = BatchedProbeBlock.TextureCalls;
         chunk.ApplyUpdate(placed with { Type = typeof(ProbeBlock).FullName });
+        Flush();
         Check(BatchedProbeBlock.TextureCalls > afterPlacement &&
               chunk.OfType<ProbeBlock>().Any(block => block.Position == new Vector3(8, 2, 8)), "batched replacement");
 
         var left = new BlockInteractionUpdate(7, 2, 3, typeof(BatchedProbeBlock).FullName, 20);
         var right = left with { X = 8 };
         chunk.ApplyUpdate(left);
+        Flush();
         BatchedProbeBlock.Faces.Clear();
         chunk.ApplyUpdate(right);
+        Flush();
         var callsForUpdate = BatchedProbeBlock.Faces.Count;
         Check(!BatchedProbeBlock.Faces.Any(face => face.position.Z >= 8), "unaffected mesh section rebuilt");
         Check(!BatchedProbeBlock.Faces.Contains((new Vector3(7, 2, 3), 3)), "cross-section shared face not culled");
@@ -76,7 +87,15 @@ sealed class ChunkCheck(ModForge.Client.ModForge game) : GameComponent(game)
         var callsForFullMesh = BatchedProbeBlock.Faces.Count;
         BatchedProbeBlock.Faces.Clear();
         chunk.ApplyUpdate(right with { Type = "", Health = 0 });
+        Flush();
         Check(BatchedProbeBlock.Faces.Contains((new Vector3(7, 2, 3), 3)), "cross-section face not restored");
+        int callsForRemoval = BatchedProbeBlock.Faces.Count;
+        BatchedProbeBlock.Faces.Clear();
+        chunk.ApplyUpdate(right);
+        chunk.ApplyUpdate(right with { Type = "", Health = 0 });
+        Check(BatchedProbeBlock.Faces.Count == 0, "multiple updates rebuilt mesh before flush");
+        Flush();
+        Check(BatchedProbeBlock.Faces.Count == callsForRemoval, "multiple updates did not share section rebuild");
         Console.WriteLine($"Batched placement rebuilt {callsForUpdate} visible faces; full mesh has {callsForFullMesh}");
 
         var blocks = chunk.OfType<Block>().ToArray();
@@ -93,6 +112,17 @@ sealed class ChunkCheck(ModForge.Client.ModForge game) : GameComponent(game)
         Console.WriteLine($"Octree 100 full rebuilds: {rebuildMs:F1} ms; 100 incremental remove/inserts: {stopwatch.Elapsed.TotalMilliseconds:F1} ms");
         Console.WriteLine("chunk update probe passed");
         game.Exit();
+    }
+
+    private static void CheckAmbientOcclusion()
+    {
+        var method = typeof(ChunkMesh).GetMethod("OcclusionFactor", BindingFlags.Static | BindingFlags.NonPublic)!;
+        float Factor(bool sideU, bool sideV, bool corner) =>
+            (float)method.Invoke(null, [sideU, sideV, corner])!;
+        Check(Factor(false, false, false) == 1f, "unoccluded corners should preserve the block tint");
+        Check(Factor(true, false, false) < 1f, "a side occluder should darken a corner");
+        Check(Factor(true, true, false) < Factor(true, false, false),
+            "two occupied sides should produce stronger corner occlusion");
     }
 }
 

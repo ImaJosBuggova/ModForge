@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Buffers.Binary;
 using System.Net.Sockets;
 using ModForge.Core.Network;
 
@@ -10,12 +12,18 @@ public static class Extensions
         if (packet.Data.Length > ushort.MaxValue)
             throw new ArgumentOutOfRangeException(nameof(packet), "Packet data exceeds the protocol size limit.");
 
-        lock (stream)
+        int size = 3 + packet.Data.Length;
+        byte[]? rented = null;
+        Span<byte> bytes = size <= 1024 ? stackalloc byte[size] :
+            (rented = ArrayPool<byte>.Shared.Rent(size)).AsSpan(0, size);
+        try
         {
-            stream.WriteByte(packet.Code);
-            stream.Write(BitConverter.GetBytes((ushort)packet.Data.Length), 0, 2);
-            stream.Write(packet.Data, 0, packet.Data.Length);
+            bytes[0] = packet.Code;
+            BinaryPrimitives.WriteUInt16LittleEndian(bytes.Slice(1, 2), (ushort)packet.Data.Length);
+            packet.Data.CopyTo(bytes[3..]);
+            lock (stream) stream.Write(bytes);
         }
+        finally { if (rented != null) ArrayPool<byte>.Shared.Return(rented); }
     }
 
     public static NetworkPacket? HandlePacket(this NetworkStream stream)

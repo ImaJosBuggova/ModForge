@@ -10,6 +10,7 @@ public sealed class SkyRenderer : IDisposable
     private const int LongitudeSegments = 96;
     private const int DiscSegments = 32;
     private const float SkyRadius = 30f;
+    private const int StarCount = 240;
 
     private readonly GraphicsDevice _device;
     private readonly BasicEffect _effect;
@@ -17,12 +18,21 @@ public sealed class SkyRenderer : IDisposable
     private readonly VertexPositionColor[] _skyVertices;
     private readonly short[] _skyIndices;
     private readonly VertexPositionColor[] _discVertices = new VertexPositionColor[DiscSegments * 9];
+    private readonly Vector3[] _stars = new Vector3[StarCount];
+    private readonly float[] _starSizes = new float[StarCount];
+    private readonly VertexPositionColor[] _starVertices = new VertexPositionColor[StarCount * 6];
     private bool _disposed;
 
     public static float Daylight(float timeOfDay)
     {
         float angle = MathHelper.TwoPi * (timeOfDay - 0.25f);
         return MathHelper.SmoothStep(0f, 1f, MathHelper.Clamp((MathF.Sin(angle) + 0.15f) / 0.4f, 0f, 1f));
+    }
+
+    public static Vector3 SunDirection(float timeOfDay)
+    {
+        float angle = MathHelper.TwoPi * (timeOfDay - 0.25f);
+        return new Vector3(MathF.Cos(angle), MathF.Sin(angle), 0f);
     }
 
     public SkyRenderer(GraphicsDevice graphicsDevice)
@@ -38,6 +48,15 @@ public sealed class SkyRenderer : IDisposable
         _directions = new Vector3[(LatitudeSegments + 1) * (LongitudeSegments + 1)];
         _skyVertices = new VertexPositionColor[_directions.Length];
         _skyIndices = new short[LatitudeSegments * LongitudeSegments * 6];
+        var random = new Random(73491);
+        for (int i = 0; i < StarCount; i++)
+        {
+            float y = (float)(random.NextDouble() * 2 - 1);
+            float azimuth = (float)(random.NextDouble() * MathHelper.TwoPi);
+            float horizontal = MathF.Sqrt(1 - y * y);
+            _stars[i] = new Vector3(horizontal * MathF.Cos(azimuth), y, horizontal * MathF.Sin(azimuth));
+            _starSizes[i] = 0.012f + (float)random.NextDouble() * 0.016f;
+        }
 
         for (int latitude = 0; latitude <= LatitudeSegments; latitude++)
         {
@@ -77,18 +96,16 @@ public sealed class SkyRenderer : IDisposable
 
         float time = timeOfDay - MathF.Floor(timeOfDay);
         float angle = MathHelper.TwoPi * (time - 0.25f);
-        Vector3 sunDirection = new(MathF.Cos(angle), MathF.Sin(angle), 0f);
+        Vector3 sunDirection = SunDirection(time);
         float daylight = Daylight(time);
-        Vector3 zenith = Vector3.Lerp(new Vector3(0.005f, 0.012f, 0.035f), new Vector3(0.16f, 0.42f, 0.8f), daylight);
-        Vector3 horizon = Vector3.Lerp(new Vector3(0.015f, 0.025f, 0.06f), new Vector3(0.43f, 0.67f, 0.9f), daylight);
+        Vector3 zenith = Vector3.Lerp(new Vector3(0.008f, 0.014f, 0.035f), new Vector3(0.27f, 0.49f, 0.72f), daylight);
+        Vector3 horizon = Vector3.Lerp(new Vector3(0.025f, 0.035f, 0.065f), new Vector3(0.68f, 0.78f, 0.84f), daylight);
 
         for (int index = 0; index < _directions.Length; index++)
         {
             Vector3 direction = _directions[index];
-            float height = MathHelper.Clamp((direction.Y + 0.13f) / 0.26f, 0f, 1f);
-            float horizonFade = MathHelper.SmoothStep(0f, 1f, height);
             Vector3 color = Vector3.Lerp(horizon, zenith, MathHelper.Clamp(direction.Y, 0f, 1f));
-            _skyVertices[index] = new VertexPositionColor(direction * SkyRadius, new Color(color * horizonFade));
+            _skyVertices[index] = new VertexPositionColor(direction * SkyRadius, new Color(color));
         }
 
         Matrix view = camera.View;
@@ -112,6 +129,7 @@ public sealed class SkyRenderer : IDisposable
             }
 
             _device.BlendState = BlendState.NonPremultiplied;
+            DrawStars(angle, daylight);
             DrawDisc(sunDirection, 0.045f, new Color(255, 242, 190));
             DrawDisc(-sunDirection, 0.035f, new Color(205, 220, 245));
         }
@@ -120,6 +138,37 @@ public sealed class SkyRenderer : IDisposable
             _device.BlendState = previousBlend;
             _device.DepthStencilState = previousDepth;
             _device.RasterizerState = previousRasterizer;
+        }
+    }
+
+    private void DrawStars(float angle, float daylight)
+    {
+        float darkness = 1f - MathHelper.SmoothStep(0f, 1f, daylight);
+        if (darkness <= 0f) return;
+        Matrix rotation = Matrix.CreateRotationZ(angle);
+        int count = 0;
+        for (int i = 0; i < _stars.Length; i++)
+        {
+            Vector3 direction = Vector3.TransformNormal(_stars[i], rotation);
+            float alpha = darkness * MathHelper.SmoothStep(0, 1, MathHelper.Clamp(direction.Y / 0.12f, 0, 1));
+            if (alpha <= 0) continue;
+            Vector3 axis = MathF.Abs(direction.Y) > 0.99f ? Vector3.Right : Vector3.Up;
+            Vector3 right = Vector3.Normalize(Vector3.Cross(direction, axis)) * _starSizes[i];
+            Vector3 up = Vector3.Normalize(Vector3.Cross(right, direction)) * _starSizes[i];
+            Vector3 center = direction * (SkyRadius * 0.92f);
+            Color color = new(224, 232, 255, (int)(alpha * 230));
+            var a = new VertexPositionColor(center - right - up, color);
+            var b = new VertexPositionColor(center + right - up, color);
+            var c = new VertexPositionColor(center + right + up, color);
+            var d = new VertexPositionColor(center - right + up, color);
+            _starVertices[count++] = a; _starVertices[count++] = b; _starVertices[count++] = c;
+            _starVertices[count++] = a; _starVertices[count++] = c; _starVertices[count++] = d;
+        }
+        if (count == 0) return;
+        foreach (EffectPass pass in _effect.CurrentTechnique.Passes)
+        {
+            pass.Apply();
+            _device.DrawUserPrimitives(PrimitiveType.TriangleList, _starVertices, 0, count / 3);
         }
     }
 

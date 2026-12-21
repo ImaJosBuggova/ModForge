@@ -65,7 +65,7 @@ public sealed class GameChat : DrawableGameComponent
 
     internal void HandleKeyboard(KeyboardState keyboard, bool active)
     {
-        if (scene.Inventory?.BlocksGameplay == true)
+        if (scene.IsLoading || scene.Inventory?.BlocksGameplay == true)
         {
             previousKeyboard = keyboard;
             return;

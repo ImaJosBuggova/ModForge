@@ -36,6 +36,9 @@ if (args[0] == "write")
     GameSettings.Rebind("Hit", MouseButton.Middle);
     GameSettings.Current.MouseSensitivity = 0.006f;
     GameSettings.Current.RenderDistance = 12;
+    GameSettings.Current.VSync = false;
+    GameSettings.Current.ShadowQuality = ShadowQualityLevel.Medium;
+    GameSettings.Current.TextureQuality = TextureQualityLevel.Low;
     GameSettings.Current.Username = "Builder_42";
     GameSettings.Save();
     if (GameSettings.LastError != null) throw new Exception(GameSettings.LastError);
@@ -46,8 +49,16 @@ else if (args[0] == "read")
         InputManager.Bindings["MoveBackward"] is not Keys backward || backward != Keys.W ||
         InputManager.Bindings["Hit"] is not MouseButton hit || hit != MouseButton.Middle ||
         Math.Abs(GameSettings.Current.MouseSensitivity - 0.006f) > 0.00001f ||
-        GameSettings.Current.Username != "Builder_42" || GameSettings.Current.RenderDistance != 12)
+        GameSettings.Current.Username != "Builder_42" || GameSettings.Current.RenderDistance != 12 || GameSettings.Current.VSync)
         throw new Exception("Settings did not survive restart");
+    if (GameSettings.Current.ShadowQuality != ShadowQualityLevel.Medium ||
+        GameSettings.Current.TextureQuality != TextureQualityLevel.Low)
+        throw new Exception("Graphics quality settings did not survive restart");
+}
+else if (args[0] == "legacy")
+{
+    if (GameSettings.Current.ShadowQuality != ShadowQualityLevel.None)
+        throw new Exception("Legacy shadow setting was not migrated");
 }
 else if (GameSettings.Current.RenderDistance != int.Parse(args[0]))
     throw new Exception("Render distance was not clamped");
@@ -63,7 +74,14 @@ else if (GameSettings.Current.RenderDistance != int.Parse(args[0]))
             self.assertEqual(settings["Bindings"]["MoveForward"], "Key:S")
             self.assertEqual(settings["Username"], "Builder_42")
             self.assertEqual(settings["RenderDistance"], 12)
+            self.assertFalse(settings["VSync"])
+            self.assertEqual(settings["ShadowQuality"], int(2))
+            self.assertEqual(settings["TextureQuality"], int(0))
             subprocess.run(["dotnet", str(executable), "read"], check=True, env=environment)
+            settings.pop("ShadowQuality")
+            settings["SunShadows"] = False
+            (config / "ModForge" / "client-settings.json").write_text(json.dumps(settings))
+            subprocess.run(["dotnet", str(executable), "legacy"], check=True, env=environment)
             for value, expected in ((0, 2), (999, 20)):
                 settings["RenderDistance"] = value
                 (config / "ModForge" / "client-settings.json").write_text(json.dumps(settings))

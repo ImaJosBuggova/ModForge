@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Microsoft.Xna.Framework;
+using ModForge.Client.Blocks;
 using ModForge.Client.Scenes;
 
 namespace ModForge.Client.Items;
@@ -13,6 +14,7 @@ public abstract class Item
     public abstract Color Color { get; }
     public abstract void Use(GameScene scene);
     public virtual int MaxDurability => 0;
+    public virtual int PredictMiningDamage(Block block) => 1;
     // Block type rendered as this item; null for non-block items.
     public virtual Type BlockType => null;
     // Parts of the held 3D model; the origin is at the grip and the model points up the Y axis.

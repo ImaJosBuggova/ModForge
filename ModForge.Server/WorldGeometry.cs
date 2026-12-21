@@ -5,10 +5,10 @@ using ModForge.Server.Model;
 
 namespace ModForge.Server;
 
-public sealed class WorldGeometry(DbFactory dbFactory, WorldGen worldGen)
+public sealed class WorldGeometry(DbFactory dbFactory, WorldGen worldGen, BlockRegistry? registry = null)
 {
     private readonly object cacheLock = new();
-    private readonly Dictionary<(int, int, int), HashSet<(int, int, int)>> cache = new();
+    private readonly Dictionary<(int, int, int), (HashSet<(int, int, int)> solid, HashSet<(int, int, int)> fluid)> cache = new();
     private readonly Dictionary<(int, int, int), LinkedListNode<(int, int, int)>> orderNodes = new();
     private readonly LinkedList<(int, int, int)> order = new();
 
@@ -22,7 +22,7 @@ public sealed class WorldGeometry(DbFactory dbFactory, WorldGen worldGen)
         }
     }
 
-    private bool IsSolid(int x, int y, int z)
+    private bool IsBlock(int x, int y, int z, bool fluid)
     {
         int size = WorldSettings.ChunkSize;
         var key = ((int)Math.Floor((double)x / size), (int)Math.Floor((double)y / size),
@@ -35,9 +35,12 @@ public sealed class WorldGeometry(DbFactory dbFactory, WorldGen worldGen)
                 var chunk = ctx.Chunks.Include(c => c.Blocks)
                     .FirstOrDefault(c => c.X == key.Item1 && c.Y == key.Item2 && c.Z == key.Item3);
                 var source = chunk?.Blocks ?? worldGen.GenerateChunkBlocks(key.Item1, key.Item2, key.Item3);
-                blocks = new HashSet<(int, int, int)>();
+                blocks = (new HashSet<(int, int, int)>(), new HashSet<(int, int, int)>());
                 foreach (var block in source)
-                    blocks.Add((block.X, block.Y, block.Z));
+                    if (registry?.IsSolid(block.Type) != false)
+                        blocks.solid.Add((block.X, block.Y, block.Z));
+                    else if (registry.TryGetFluid(block.Type, out _, out _))
+                        blocks.fluid.Add((block.X, block.Y, block.Z));
                 if (cache.Count >= 256)
                 {
                     var oldest = order.First!;
@@ -48,9 +51,12 @@ public sealed class WorldGeometry(DbFactory dbFactory, WorldGen worldGen)
                 cache.Add(key, blocks);
                 orderNodes.Add(key, order.AddLast(key));
             }
-            return blocks.Contains((x - key.Item1 * size, y - key.Item2 * size, z - key.Item3 * size));
+            return (fluid ? blocks.fluid : blocks.solid).Contains(
+                (x - key.Item1 * size, y - key.Item2 * size, z - key.Item3 * size));
         }
     }
+
+    private bool IsSolid(int x, int y, int z) => IsBlock(x, y, z, false);
 
     public bool Collides(Vector3 feet)
     {
@@ -65,6 +71,19 @@ public sealed class WorldGeometry(DbFactory dbFactory, WorldGen worldGen)
     }
 
     public bool IsGrounded(Vector3 feet) => Collides(feet - new Vector3(0, 0.2f, 0));
+
+    public bool IntersectsFluid(Vector3 feet)
+    {
+        if (registry?.HasFluids != true) return false;
+        var min = feet + new Vector3(-0.3f, 0, -0.3f);
+        var max = feet + new Vector3(0.3f, 1.9f, 0.3f);
+        const float epsilon = 0.001f;
+        for (int x = (int)Math.Ceiling(min.X - 0.5f + epsilon); x <= Math.Floor(max.X + 0.5f - epsilon); x++)
+        for (int y = (int)Math.Ceiling(min.Y - 0.5f + epsilon); y <= Math.Floor(max.Y + 0.5f - epsilon); y++)
+        for (int z = (int)Math.Ceiling(min.Z - 0.5f + epsilon); z <= Math.Floor(max.Z + 0.5f - epsilon); z++)
+            if (IsBlock(x, y, z, true)) return true;
+        return false;
+    }
 
     public bool PathClear(Vector3 from, Vector3 to)
     {

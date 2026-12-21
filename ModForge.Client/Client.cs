@@ -26,7 +26,7 @@ public static class Client
     public static void Connect(string ip, int port, string username)
     {
         Disconnect();
-        var connection = new TcpClient();
+        var connection = new TcpClient { NoDelay = true };
         try
         {
             connection.Connect(ip, port);

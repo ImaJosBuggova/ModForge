@@ -70,6 +70,7 @@ public class DbFactory : IDbContextFactory<GameContext>
         command.CommandText = """
             CREATE INDEX IF NOT EXISTS IX_Chunks_X_Y_Z ON Chunks (X, Y, Z);
             CREATE INDEX IF NOT EXISTS IX_Blocks_ChunkId_X_Y_Z ON Blocks (ChunkId, X, Y, Z);
+            CREATE INDEX IF NOT EXISTS IX_Blocks_ChunkId_Type ON Blocks (ChunkId, Type);
             """;
         command.ExecuteNonQuery();
         transaction.Commit();

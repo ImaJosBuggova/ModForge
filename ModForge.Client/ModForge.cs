@@ -16,6 +16,7 @@ public class ModForge : Game, ICollection<GameObject>
     public bool IsReadOnly => false;
 
     public bool LockMouse { get; set; }
+    private readonly GraphicsDeviceManager graphicsManager;
 
     public Scene Scene
     {
@@ -38,13 +39,22 @@ public class ModForge : Game, ICollection<GameObject>
         Content.RootDirectory = "Content";
         GameSettings.Load();
 
-        using var manager = new GraphicsDeviceManager(this)
+        graphicsManager = new GraphicsDeviceManager(this)
         {
             PreferredBackBufferWidth = 1920,
-            PreferredBackBufferHeight = 1080
+            PreferredBackBufferHeight = 1080,
+            SynchronizeWithVerticalRetrace = GameSettings.Current.VSync
         };
-        manager.ApplyChanges();
+        IsFixedTimeStep = GameSettings.Current.VSync;
+        graphicsManager.ApplyChanges();
 
+    }
+
+    public void ApplyVSync(bool enabled)
+    {
+        graphicsManager.SynchronizeWithVerticalRetrace = enabled;
+        IsFixedTimeStep = enabled;
+        graphicsManager.ApplyChanges();
     }
 
     protected override void Initialize()

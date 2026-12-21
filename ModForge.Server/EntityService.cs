@@ -111,7 +111,7 @@ public sealed class EntityService
 
     private static bool InRange(PlayerTransformData player, EntityStateData entity, int radius) =>
         Math.Abs(Math.Floor(player.PositionX / (double)WorldSettings.ChunkSize) - Math.Floor(entity.PositionX / (double)WorldSettings.ChunkSize)) <= radius &&
-        Math.Abs(Math.Floor(player.PositionY / (double)WorldSettings.ChunkSize) - Math.Floor(entity.PositionY / (double)WorldSettings.ChunkSize)) <= WorldSettings.VerticalChunkRange &&
+        Math.Abs(Math.Floor(player.PositionY / (double)WorldSettings.ChunkSize) - Math.Floor(entity.PositionY / (double)WorldSettings.ChunkSize)) <= radius &&
         Math.Abs(Math.Floor(player.PositionZ / (double)WorldSettings.ChunkSize) - Math.Floor(entity.PositionZ / (double)WorldSettings.ChunkSize)) <= radius;
 
     private static bool Send(NetworkPlayer observer, NetworkPacket packet)

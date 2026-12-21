@@ -21,6 +21,9 @@ public class GameMenu : GameObject
     private SpriteBatch spriteBatch;
     private SpriteFont font;
     private TabControl settingsTabs;
+    private BoolInput vsyncInput;
+    private SelectInput shadowQualityInput;
+    private SelectInput textureQualityInput;
     private GUIPanel surface;
     private KeyboardState previousKeyboard;
     private MouseState previousMouse;
@@ -60,6 +63,46 @@ public class GameMenu : GameObject
         };
         settingsTabs.AddTab("Controls");
         settingsTabs.AddTab("Video");
+        vsyncInput = new BoolInput(this)
+        {
+            Bounds = new Rectangle(529, 260, 36, 36),
+            Value = GameSettings.Current.VSync
+        };
+        vsyncInput.ValueChanged += enabled =>
+        {
+            GameSettings.Current.VSync = enabled;
+            Game.ApplyVSync(enabled);
+            GameSettings.Save();
+        };
+        shadowQualityInput = new SelectInput(this)
+        {
+            Bounds = new Rectangle(350, 312, 215, 36),
+            Font = font
+        };
+        shadowQualityInput.Values.Add("None", ShadowQualityLevel.None);
+        shadowQualityInput.Values.Add("Low", ShadowQualityLevel.Low);
+        shadowQualityInput.Values.Add("Medium", ShadowQualityLevel.Medium);
+        shadowQualityInput.Values.Add("High", ShadowQualityLevel.High);
+        shadowQualityInput.SelectValue(GameSettings.Current.ShadowQuality.ToString());
+        shadowQualityInput.SelectionChanged += _ =>
+        {
+            GameSettings.Current.ShadowQuality = (ShadowQualityLevel)shadowQualityInput.SelectedValue;
+            GameSettings.Save();
+        };
+        textureQualityInput = new SelectInput(this)
+        {
+            Bounds = new Rectangle(350, 372, 215, 36),
+            Font = font
+        };
+        textureQualityInput.Values.Add("Low", TextureQualityLevel.Low);
+        textureQualityInput.Values.Add("Medium", TextureQualityLevel.Medium);
+        textureQualityInput.Values.Add("High", TextureQualityLevel.High);
+        textureQualityInput.SelectValue(GameSettings.Current.TextureQuality.ToString());
+        textureQualityInput.SelectionChanged += _ =>
+        {
+            GameSettings.Current.TextureQuality = (TextureQualityLevel)textureQualityInput.SelectedValue;
+            GameSettings.Save();
+        };
         previousKeyboard = Keyboard.GetState();
         previousMouse = Mouse.GetState();
     }
@@ -70,6 +113,8 @@ public class GameMenu : GameObject
         showingSettings = true;
         bindingAction = null;
         settingsTabs?.Select(0);
+        shadowQualityInput?.SelectValue(GameSettings.Current.ShadowQuality.ToString());
+        textureQualityInput?.SelectValue(GameSettings.Current.TextureQuality.ToString());
     }
 
     private void Close()
@@ -99,7 +144,7 @@ public class GameMenu : GameObject
     internal void HandleInput(KeyboardState keyboard, MouseState mouse)
     {
         suppressGameplayInput = false;
-        if (inGame && (((GameScene)Parent).Chat?.BlocksGameplay == true ||
+        if (inGame && (((GameScene)Parent).IsLoading || ((GameScene)Parent).Chat?.BlocksGameplay == true ||
                    ((GameScene)Parent).Inventory?.BlocksGameplay == true))
         {
             previousKeyboard = keyboard;
@@ -156,6 +201,12 @@ public class GameMenu : GameObject
                 settingsTabs.HandleInput(position, leftPressed);
                 bool controlsTab = settingsTabs.SelectedIndex == 0;
                 bool videoTab = settingsTabs.SelectedIndex == 1;
+                if (videoTab)
+                {
+                    vsyncInput.HandleInput(position, leftPressed);
+                    shadowQualityInput.HandleInput(position, leftPressed);
+                    textureQualityInput.HandleInput(position, leftPressed);
+                }
                 var slider = new Rectangle(55, 177, 510, 30);
                 if (controlsTab && leftPressed && slider.Contains(position)) draggingSensitivity = true;
                 if (controlsTab && draggingSensitivity && mouse.LeftButton == ButtonState.Pressed)
@@ -188,6 +239,11 @@ public class GameMenu : GameObject
                     {
                         GameSettings.Current.MouseSensitivity = GameSettings.DefaultSensitivity;
                         GameSettings.Current.RenderDistance = WorldSettings.MinRenderDistance;
+                        GameSettings.Current.ShadowQuality = ShadowQualityLevel.High;
+                        GameSettings.Current.TextureQuality = TextureQualityLevel.High;
+                        vsyncInput.Value = true;
+                        shadowQualityInput.SelectValue("High");
+                        textureQualityInput.SelectValue("High");
                         foreach (var binding in InputManager.DefaultBindings())
                             InputManager.Bindings[binding.Key] = binding.Value;
                         GameSettings.Save();
@@ -266,6 +322,12 @@ public class GameMenu : GameObject
                 DrawButton(new Rectangle(340, 190, 55, 36), "-");
                 DrawCentered(GameSettings.Current.RenderDistance.ToString(), new Rectangle(400, 190, 105, 36), Color.White);
                 DrawButton(new Rectangle(510, 190, 55, 36), "+");
+                DrawText("VSync", new Vector2(55, 265), Color.White);
+                vsyncInput.Draw(spriteBatch);
+                DrawText("Shadow quality", new Vector2(55, 320), Color.White);
+                shadowQualityInput.Draw(spriteBatch);
+                DrawText("Texture quality", new Vector2(55, 380), Color.White);
+                textureQualityInput.Draw(spriteBatch);
             }
             DrawButton(new Rectangle(55, 566, 240, 46), "Reset defaults");
             DrawButton(new Rectangle(325, 566, 240, 46), "Back");

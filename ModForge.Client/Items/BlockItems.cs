@@ -26,6 +26,7 @@ public static class BlockItems
             }
             foreach (var type in types.Where(type => typeof(Block).IsAssignableFrom(type) && !type.IsAbstract &&
                          !type.ContainsGenericParameters && type.FullName != null &&
+                         !type.IsDefined(typeof(HiddenBlockItemAttribute), false) &&
                          type.GetConstructor([typeof(GameObject)]) != null))
             {
                 yield return new BlockItem(type);

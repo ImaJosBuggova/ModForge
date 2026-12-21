@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Threading.Channels;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -14,24 +13,26 @@ public sealed class ChunkRequestService
     private readonly DbFactory dbFactory;
     private readonly WorldGen worldGen;
     private readonly BlockInteractionService blockInteractions;
+    private readonly BlockRegistry blockRegistry;
     private readonly Channel<Request> requests = Channel.CreateBounded<Request>(new BoundedChannelOptions(QueueCapacity)
     {
         FullMode = BoundedChannelFullMode.Wait,
         SingleReader = false,
         SingleWriter = false
     });
-    private readonly ConcurrentDictionary<ChunkKey, object> chunkLocks = new();
+    private readonly object[] chunkLocks = Enumerable.Range(0, 256).Select(_ => new object()).ToArray();
     private readonly Task[] workers;
 
     private readonly record struct ChunkKey(int X, int Y, int Z);
     private readonly record struct Request(NetworkPlayer Player, ChunkKey Chunk);
     private readonly record struct SurfaceBlock(byte X, byte Y, byte Z, string Type);
 
-    public ChunkRequestService(DbFactory dbFactory, WorldGen worldGen, BlockInteractionService blockInteractions)
+    public ChunkRequestService(DbFactory dbFactory, WorldGen worldGen, BlockInteractionService blockInteractions, BlockRegistry blockRegistry)
     {
         this.dbFactory = dbFactory;
         this.worldGen = worldGen;
         this.blockInteractions = blockInteractions;
+        this.blockRegistry = blockRegistry;
         int workerCount = Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
         workers = Enumerable.Range(0, workerCount).Select(_ => Task.Run(ProcessRequests)).ToArray();
     }
@@ -67,11 +68,13 @@ public sealed class ChunkRequestService
     private void Process(Request request)
     {
         var chunk = request.Chunk;
-        lock (chunkLocks.GetOrAdd(chunk, static _ => new object()))
+        if (!InRange(request.Player, chunk)) return;
+        using var context = dbFactory.CreateDbContext();
+        int chunkId;
+        lock (chunkLocks[(int)((uint)chunk.GetHashCode() % (uint)chunkLocks.Length)])
         {
             if (!InRange(request.Player, chunk)) return;
-            using var context = dbFactory.CreateDbContext();
-            var storedChunk = context.Chunks.FirstOrDefault(value =>
+            var storedChunk = context.Chunks.AsNoTracking().FirstOrDefault(value =>
                 value.X == chunk.X && value.Y == chunk.Y && value.Z == chunk.Z);
             if (storedChunk == null)
             {
@@ -83,19 +86,59 @@ public sealed class ChunkRequestService
                     Blocks = worldGen.GenerateChunkBlocks(chunk.X, chunk.Y, chunk.Z)
                 }).Entity;
                 context.SaveChanges();
+                context.ChangeTracker.Clear();
             }
 
-            int chunkId = storedChunk.Id;
-            blockInteractions.SendChunk(request.Player, chunk.X, chunk.Y, chunk.Z, () =>
+            chunkId = storedChunk.Id;
+        }
+        blockInteractions.SendChunk(request.Player, chunk.X, chunk.Y, chunk.Z, () =>
             {
                 if (!InRange(request.Player, chunk)) return false;
                 var blocks = context.Blocks.AsNoTracking()
                     .Where(block => EF.Property<int?>(block, "ChunkId") == chunkId && block.Surface)
                     .Select(block => new SurfaceBlock(block.X, block.Y, block.Z, block.Type))
-                    .ToArray();
+                    .ToList();
+                var cutoutTypes = blockRegistry.CutoutTypes;
+                // A chunk with no visible blocks may still contain hidden blocks next to cutouts.
+                // Check the database while holding the interaction lock, not the generation result.
+                if (cutoutTypes.Length > 0 && (blocks.Count > 0 ||
+                    context.Blocks.AsNoTracking().Any(block => EF.Property<int?>(block, "ChunkId") == chunkId)))
+                {
+                    var leaves = (from neighbor in context.Chunks.AsNoTracking()
+                        join block in context.Blocks.AsNoTracking() on (int?)neighbor.Id equals EF.Property<int?>(block, "ChunkId")
+                        where cutoutTypes.Contains(block.Type) &&
+                            ((neighbor.X == chunk.X && neighbor.Y == chunk.Y && neighbor.Z == chunk.Z) ||
+                             (neighbor.X == chunk.X - 1 && neighbor.Y == chunk.Y && neighbor.Z == chunk.Z && block.X == WorldSettings.ChunkSize - 1) ||
+                             (neighbor.X == chunk.X + 1 && neighbor.Y == chunk.Y && neighbor.Z == chunk.Z && block.X == 0) ||
+                             (neighbor.X == chunk.X && neighbor.Y == chunk.Y - 1 && neighbor.Z == chunk.Z && block.Y == WorldSettings.ChunkSize - 1) ||
+                             (neighbor.X == chunk.X && neighbor.Y == chunk.Y + 1 && neighbor.Z == chunk.Z && block.Y == 0) ||
+                             (neighbor.X == chunk.X && neighbor.Y == chunk.Y && neighbor.Z == chunk.Z - 1 && block.Z == WorldSettings.ChunkSize - 1) ||
+                             (neighbor.X == chunk.X && neighbor.Y == chunk.Y && neighbor.Z == chunk.Z + 1 && block.Z == 0))
+                        select new { Cx = neighbor.X, Cy = neighbor.Y, Cz = neighbor.Z, block.X, block.Y, block.Z }).ToArray();
+                    if (leaves.Length > 0)
+                    {
+                        var visible = blocks.Select(block => (block.X, block.Y, block.Z)).ToHashSet();
+                        var positions = new HashSet<(int x, int y, int z)>();
+                        foreach (var leaf in leaves)
+                        {
+                            int x = (leaf.Cx - chunk.X) * WorldSettings.ChunkSize + leaf.X;
+                            int y = (leaf.Cy - chunk.Y) * WorldSettings.ChunkSize + leaf.Y;
+                            int z = (leaf.Cz - chunk.Z) * WorldSettings.ChunkSize + leaf.Z;
+                            positions.Add((x, y, z));
+                            positions.Add((x - 1, y, z)); positions.Add((x + 1, y, z));
+                            positions.Add((x, y - 1, z)); positions.Add((x, y + 1, z));
+                            positions.Add((x, y, z - 1)); positions.Add((x, y, z + 1));
+                        }
+                        foreach (var block in context.Blocks.AsNoTracking()
+                            .Where(block => EF.Property<int?>(block, "ChunkId") == chunkId && !block.Surface)
+                            .Select(block => new SurfaceBlock(block.X, block.Y, block.Z, block.Type)))
+                            if (positions.Contains((block.X, block.Y, block.Z)) && visible.Add((block.X, block.Y, block.Z)))
+                                blocks.Add(block);
+                    }
+                }
                 var typeIndices = new Dictionary<string, byte>(StringComparer.Ordinal);
                 var typeList = new List<string>();
-                var blockData = new List<BlockData>(blocks.Length);
+                var blockData = new List<BlockData>(blocks.Count);
                 foreach (var block in blocks)
                 {
                     if (!typeIndices.TryGetValue(block.Type, out byte typeIndex))
@@ -118,7 +161,6 @@ public sealed class ChunkRequestService
                 }.Serialize()));
                 return true;
             });
-        }
     }
 
     private static bool InRange(NetworkPlayer player, ChunkKey chunk)
@@ -130,7 +172,7 @@ public sealed class ChunkRequestService
             int centerY = (int)Math.Floor(player.Transform.PositionY / WorldSettings.ChunkSize);
             int centerZ = (int)Math.Floor(player.Transform.PositionZ / WorldSettings.ChunkSize);
             return Math.Abs((long)chunk.X - centerX) <= WorldSettings.MaxRenderDistance &&
-                Math.Abs((long)chunk.Y - centerY) <= WorldSettings.VerticalChunkRange &&
+                Math.Abs((long)chunk.Y - centerY) <= WorldSettings.MaxRenderDistance &&
                 Math.Abs((long)chunk.Z - centerZ) <= WorldSettings.MaxRenderDistance;
         }
     }

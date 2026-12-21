@@ -11,15 +11,28 @@ namespace ModForge.Client.Blocks;
 [AttributeUsage(AttributeTargets.Class, Inherited = false)]
 public sealed class ChunkBatchedAttribute : Attribute;
 
+[AttributeUsage(AttributeTargets.Class, Inherited = false)]
+public sealed class HiddenBlockItemAttribute : Attribute;
+
 public interface IChunkBatchedBlock
 {
     Texture2D GetChunkTexture();
     Texture2D GetChunkTexture(int face) => GetChunkTexture();
 }
 
+public interface IAnimatedChunkBatchedBlock
+{
+    void UpdateChunkTexture(Texture2D texture, GameTime gameTime);
+}
+
 public abstract class Block : Object3D
 {
     public BoundingBox BoundingBox { get; private set; }
+    public virtual bool IsSolid => true;
+    public virtual bool IsTransparent => false;
+    public virtual bool IsFluid => false;
+    public virtual bool IsCutout => false;
+    public virtual Color ChunkTint => Color.White;
     public Stat<int> Health => Stats.Get<int>("Health");
     public int MaxHealth { get; private set; } = 20;
     // Blocks that are currently below full health, used to draw crack overlays.

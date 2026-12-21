@@ -65,8 +65,8 @@ using System;
 using ModForge.Client;
 using ModForge.Client.Scenes;
 using ModForge.Client.GUI;
+using ModForge.Client.Entities;
 using ModForge.Client.Items;
-using ModForge.Client.Player;
 using ModForge.Client.Rendering;
 using ModForge.Client.Blocks;
 using ModForge.Client.World;
@@ -89,7 +89,7 @@ GameSettings.Current.Username = "Čarobnjak 42";
 var session = new SingleplayerSession(game);
 session.StartAsync(System.IO.Path.Combine(args[0], "World")).GetAwaiter().GetResult();
 if (!Client.IsConnected) throw new Exception("Bundled server did not connect");
-var scene = new GameScene(game);
+var scene = new GameScene(game, loadInitialChunks: true);
 game.Scene = new MenuScene(game);
 game.Components.Add(new NameCheck(game, scene, session));
 game.Run();
@@ -128,6 +128,8 @@ sealed class MenuCheck(ModForge.Client.ModForge game, GameScene scene, Singlepla
 sealed class SceneCheck(ModForge.Client.ModForge game, GameScene scene, SingleplayerSession session) : GameComponent(game)
 {
     private readonly System.Diagnostics.Stopwatch deadline = System.Diagnostics.Stopwatch.StartNew();
+    private bool initialLoadingChecked;
+    private bool sawLoading;
     private int readyFrames;
     private bool sent;
     private bool sentAccents;
@@ -157,6 +159,20 @@ sealed class SceneCheck(ModForge.Client.ModForge game, GameScene scene, Singlepl
     public override void Update(GameTime gameTime)
     {
         if (deadline.Elapsed.TotalSeconds > 75) throw new Exception($"Game scene timed out: block={blockStage}, placed={placedPosition}, blockHealth={previousBlockHealth}, selected={scene.Player.SelectedBlock?.Position}, count={scene.Inventory.Own?.Slots[6]?.Count}, combat={combatStep}, health={targetHealth}, sleeper={sleeperCreated}, inspect={inspectRequested}");
+        if (scene.IsLoading)
+        {
+            sawLoading = true;
+            if (!scene.IsPaused || game.LockMouse) throw new Exception("Gameplay must be disabled while loading");
+            return;
+        }
+        if (!initialLoadingChecked)
+        {
+            if (!sawLoading || !scene.OfType<WorldLoadingOverlay>().Any())
+                throw new Exception("Singleplayer did not show its loading overlay");
+            if (scene.InitialChunksReady != GameScene.InitialChunkCount)
+                throw new Exception("Loading ended before the initial chunks were ready");
+            initialLoadingChecked = true;
+        }
         if (scene.HasInitialState && scene.WorldTime.HasTime && scene.IsChunkReady(scene.Player.Position))
         {
             if (distanceStage < 5)
@@ -507,7 +523,7 @@ sealed class SceneCheck(ModForge.Client.ModForge game, GameScene scene, Singlepl
                     if (game.Scene is not SingleplayerScene || oldPlayer.Enabled)
                         throw new Exception("World exit did not disable the outgoing player");
                     oldPlayer.Physics.Update(0);
-                    ModForge.Client.Player.PlayerNetworkSync.SendTransform(oldPlayer.Position, scene.Camera.Rotation);
+                    oldPlayer.NetworkSync.SendTransform(oldPlayer.Position, scene.Camera.Rotation);
                     if (oldPlayer.Physics.Scene != scene || oldPlayer.NetworkSync.Scene != scene)
                         throw new Exception("Player helpers lost their owning scene");
                     game.Components.Add(new ExitCheck(game));

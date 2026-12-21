@@ -5,9 +5,10 @@
     <AppendTargetFrameworkToOutputPath Condition="'$(BaseModOutputDirectory)' != ''">false</AppendTargetFrameworkToOutputPath>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Shared/WorldBiome.cs" Link="WorldBiome.cs" />
     <Reference Include="ModForge.Client" HintPath="$(BaseModHostDirectory)ModForge.Client.dll" Private="false" />
     <Reference Include="ModForge.Core" HintPath="$(BaseModHostDirectory)ModForge.Core.dll" Private="false" />
     <Reference Include="MonoGame.Framework" HintPath="$(BaseModHostDirectory)MonoGame.Framework.dll" Private="false" />
-    <Content Include="Textures/**/*" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets/**/*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

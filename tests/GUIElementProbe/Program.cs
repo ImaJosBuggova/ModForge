@@ -83,6 +83,17 @@ sealed class GuiCheck(ModForge.Client.ModForge game) : GameComponent(game)
         button.Texture = texture;
         Check(ReferenceEquals(button.BackgroundTexture, texture), "legacy texture alias");
 
+        using var toggle = new BoolInput(parent) { Bounds = new Rectangle(2, 2, 12, 12) };
+        int changes = 0;
+        toggle.ValueChanged += _ => changes++;
+        Check(!toggle.HandleInput(new Point(1, 1), true) && !toggle.Value, "outside toggle");
+        Check(toggle.HandleInput(new Point(5, 5), true) && toggle.Value && changes == 1, "toggle on");
+        toggle.HandleInput(new Point(5, 5), false);
+        toggle.Value = true;
+        Check(changes == 1, "duplicate change notification");
+        toggle.Enabled = false;
+        Check(!toggle.HandleInput(new Point(5, 5), true) && toggle.Value, "disabled toggle");
+
         Console.WriteLine("GUI element probe passed");
         game.Exit();
     }

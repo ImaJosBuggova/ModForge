@@ -1,5 +1,8 @@
+from contextlib import closing
 import subprocess
 import sqlite3
+import socket
+import statistics
 import struct
 import tempfile
 import time
@@ -136,6 +139,7 @@ static class Probe
             service.HandlePacket(connection, new(18, BlockInteractionProtocol.WriteRequest(mine)));
             var packet = Receive(client);
             Check(BlockInteractionProtocol.TryReadUpdate(packet.Data, out var update) && update!.Health == 19 - index, "mining health");
+            Check(invalidations == (index == 19 ? 2 : 1), "health-only damage invalidated collision geometry");
         }
         var neighbor = Receive(client);
         Check(BlockInteractionProtocol.TryReadUpdate(neighbor.Data, out var revealed) && revealed!.Z == -3 && revealed.Health == 2, "neighbor reveal");
@@ -196,7 +200,7 @@ static class Probe
             collected!.Slots[6]!.Count == 21, "shovel-mined block was not collected");
         using (var context = factory.CreateDbContext())
             Check(!context.Blocks.Any(), "shovel-mined block was not removed");
-        Check(invalidations >= 21, "geometry invalidation");
+        Check(invalidations == 3, "geometry invalidation");
         Check(!BlockInteractionProtocol.TryReadRequest(new byte[16], out _), "oversized request accepted");
         Check(!BlockInteractionProtocol.TryReadUpdate(new byte[200], out _), "oversized update accepted");
         Server.Players.TryRemove(connection, out _);
@@ -235,6 +239,164 @@ class BlockInteractionTests(unittest.TestCase):
 
 
 class BlockNetworkTests(ServerFixture):
+    def test_predicted_break_reveals_only_neighbor_in_confirmation(self):
+        self.seed("Miner", 0, 1, 0)
+        with closing(sqlite3.connect(self.database)) as database, database:
+            chunk = database.execute("INSERT INTO Chunks (X, Y, Z) VALUES (0, 0, -1)").lastrowid
+            database.executemany(
+                "INSERT INTO Blocks (X, Y, Z, Type, Health, Surface, Opaque, ChunkId) VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
+                [(0, 3, 13, "BaseMod.Client.StoneBlock", 1, 1, chunk),
+                 (0, 3, 12, "BaseMod.Client.StoneBlock", 20, 0, chunk),
+                 (0, 3, 11, "BaseMod.Client.StoneBlock", 20, 0, chunk)])
+        client, _, _ = self.connect("Miner")
+        send_packet(client, 1, struct.pack("<3i", 0, 0, -1))
+        snapshot = receive(client, 1)
+        type_count = struct.unpack_from("<i", snapshot)[0]
+        offset = 4
+        for _ in range(type_count):
+            length = struct.unpack_from("<i", snapshot, offset)[0]
+            offset += 4 + length
+        offset += 13  # Chunk coordinates and size.
+        block_count = struct.unpack_from("<i", snapshot, offset)[0]
+        offset += 4
+        self.assertEqual(block_count, 1)
+        self.assertEqual(tuple(snapshot[offset:offset + 3]), (0, 3, 13))
+        receive(client, 19)
+        send_packet(client, 25, struct.pack("<BiiiBBi", 0, 0, 3, -3, 5, 6, 21))
+        result = receive(client, 25)
+        self.assertEqual(struct.unpack_from("<i4i", result), (21, 0, 3, -3, 0))
+        self.assertEqual(result[21], 1)
+        self.assertEqual(struct.unpack_from("<4i", result, 22), (0, 3, -4, 20))
+        self.assertEqual(len(result), 22 + 17 + result[38])
+        with closing(sqlite3.connect(self.database)) as database:
+            self.assertEqual(database.execute("SELECT Surface FROM Blocks WHERE ChunkId=? AND Z=12", (chunk,)).fetchone()[0], 1)
+            self.assertEqual(database.execute("SELECT Surface FROM Blocks WHERE ChunkId=? AND Z=11", (chunk,)).fetchone()[0], 0)
+
+    def test_mining_tolerates_brief_packet_bunching_but_limits_rate(self):
+        self.seed("Miner", 0, 1, 0)
+        with closing(sqlite3.connect(self.database)) as database, database:
+            chunk = database.execute("INSERT INTO Chunks (X, Y, Z) VALUES (0, 0, -1)").lastrowid
+            database.execute("INSERT INTO Blocks (X, Y, Z, Type, Health, Surface, Opaque, ChunkId) "
+                             "VALUES (0, 3, 13, 'BaseMod.Client.StoneBlock', 20, 1, 1, ?)", (chunk,))
+        client, _, _ = self.connect("Miner")
+        send_packet(client, 1, struct.pack("<3i", 0, 0, -1))
+        receive(client, 1)
+        def hit(identifier):
+            send_packet(client, 25, struct.pack("<BiiiBBi", 0, 0, 3, -3, 5, 6, identifier))
+            return receive(client, 25)
+        self.assertEqual(struct.unpack_from("<4i", hit(1), 4)[3], 19)
+        time.sleep(0.10)
+        self.assertEqual(struct.unpack_from("<4i", hit(2), 4)[3], 18)
+        self.assertEqual(len(hit(3)), 4)
+        time.sleep(0.25)
+        self.assertEqual(struct.unpack_from("<4i", hit(4), 4)[3], 17)
+
+    def test_prediction_acknowledges_accepted_and_rejected_actions(self):
+        self.seed("Predictor", 0, 1, 0)
+        self.seed("Observer", 3, 1, 0)
+        with closing(sqlite3.connect(self.database)) as database, database:
+            chunk = database.execute("INSERT INTO Chunks (X, Y, Z) VALUES (0, 0, -1)").lastrowid
+            database.execute("INSERT INTO Blocks (X, Y, Z, Type, Health, Surface, Opaque, ChunkId) "
+                             "VALUES (0, 3, 13, 'BaseMod.Client.StoneBlock', 20, 1, 1, ?)", (chunk,))
+        client, _, _ = self.connect("Predictor")
+        observer, _, _ = self.connect("Observer")
+        send_packet(client, 1, struct.pack("<3i", 0, 0, -1))
+        receive(client, 1)
+        request = struct.pack("<BiiiBB", 0, 0, 3, -3, 5, 6)
+        send_packet(client, 25, request + struct.pack("<i", 42))
+        confirmation = receive(client, 25)
+        self.assertEqual(struct.unpack_from("<i", confirmation)[0], 42)
+        self.assertEqual(struct.unpack_from("<4i", confirmation, 4), (0, 3, -3, 19))
+        invalid = struct.pack("<BiiiBB", 0, 0, 3, -3, 4, 6)
+        send_packet(client, 25, invalid + struct.pack("<i", 43))
+        self.assertEqual(struct.unpack("<i", receive(client, 25))[0], 43)
+        send_packet(client, 26, struct.pack("<BBii", 2, 4, 0, 44))
+        result = receive(client, 26)
+        self.assertEqual((len(result), struct.unpack_from("<iB", result)), (37, (44, 1)))
+        self.assertEqual(len(receive(observer, 14)), 32)
+        send_packet(client, 26, struct.pack("<BBii", 2, 4, 0, 45))
+        result = receive(client, 26)
+        self.assertEqual((len(result), struct.unpack_from("<iB", result)), (5, (45, 0)))
+        self.assertFalse(any(code == 14 for code, _ in packets_until_chat(observer, "shot-check")))
+
+    def test_confirmed_hit_is_atomic_and_broadcast_to_other_players(self):
+        self.seed("Miner", 0, 1, 0)
+        self.seed("Watcher", 3, 1, 0)
+        with closing(sqlite3.connect(self.database)) as database, database:
+            chunk = database.execute("INSERT INTO Chunks (X, Y, Z) VALUES (0, 0, -1)").lastrowid
+            database.execute("INSERT INTO Blocks (X, Y, Z, Type, Health, Surface, Opaque, ChunkId) "
+                             "VALUES (0, 3, 13, 'BaseMod.Client.StoneBlock', 2, 1, 1, ?)", (chunk,))
+        miner, _, _ = self.connect("Miner")
+        watcher, _, _ = self.connect("Watcher")
+        for connection in (miner, watcher):
+            send_packet(connection, 1, struct.pack("<3i", 0, 0, -1))
+            receive(connection, 1)
+            receive(connection, 19)
+        send_packet(miner, 25, struct.pack("<BiiiBBi", 0, 0, 3, -3, 5, 6, 9))
+        confirmation = receive(miner, 25)
+        self.assertEqual(struct.unpack_from("<i4i", confirmation), (9, 0, 3, -3, 1))
+        self.assertEqual(struct.unpack_from("<4i", receive(watcher, 19)), (0, 3, -3, 1))
+        self.assertFalse(any(code == 19 for code, _ in packets_until_chat(miner, "atomic-check")))
+        time.sleep(0.2)
+        send_packet(miner, 25, struct.pack("<BiiiBBi", 0, 0, 3, -3, 5, 6, 10))
+        confirmation = receive(miner, 25)
+        self.assertEqual(struct.unpack_from("<i4i", confirmation), (10, 0, 3, -3, 0))
+        self.assertEqual(struct.unpack_from("<4i", receive(watcher, 19)), (0, 3, -3, 0))
+
+    def test_repeated_mining_response_latency(self):
+        self.seed("Miner", 0, 1, 0)
+        with closing(sqlite3.connect(self.database)) as database, database:
+            chunk = database.execute("INSERT INTO Chunks (X, Y, Z) VALUES (0, 0, -1)").lastrowid
+            database.execute("INSERT INTO Blocks (X, Y, Z, Type, Health, Surface, Opaque, ChunkId) "
+                             "VALUES (0, 3, 13, 'BaseMod.Client.StoneBlock', 20, 1, 1, ?)", (chunk,))
+        client, _, _ = self.connect("Miner")
+        client.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        send_packet(client, 1, struct.pack("<3i", 0, 0, -1))
+        receive(client, 1)
+        samples = []
+        for health in range(19, 11, -1):
+            time.sleep(0.16)
+            start = time.perf_counter()
+            send_packet(client, 18, struct.pack("<BiiiBB", 0, 0, 3, -3, 5, 6))
+            receive(client, 19, lambda data: struct.unpack_from("<4i", data) == (0, 3, -3, health))
+            samples.append(time.perf_counter() - start)
+        self.assertLess(statistics.median(samples[2:]), 0.075, f"Mining round trips: {samples}")
+
+    def test_repeated_arrow_response_latency(self):
+        self.seed("Archer", 0, 1, 0)
+        client, _, _ = self.connect("Archer")
+        client.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        samples = []
+        for _ in range(6):
+            time.sleep(0.55)
+            start = time.perf_counter()
+            send_packet(client, 14, struct.pack("<BBi", 2, 4, 0))
+            receive(client, 14)
+            samples.append(time.perf_counter() - start)
+        self.assertLess(statistics.median(samples[2:]), 0.075, f"Arrow round trips: {samples}")
+
+    def test_repeated_placement_response_latency(self):
+        self.seed("Builder", 0, 1, 0)
+        with closing(sqlite3.connect(self.database)) as database, database:
+            chunk = database.execute("INSERT INTO Chunks (X, Y, Z) VALUES (0, 0, -1)").lastrowid
+            database.execute("INSERT INTO Blocks (X, Y, Z, Type, Health, Surface, Opaque, ChunkId) "
+                             "VALUES (0, 3, 13, 'BaseMod.Client.StoneBlock', 20, 1, 1, ?)", (chunk,))
+        client, _, _ = self.connect("Builder")
+        client.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        send_packet(client, 1, struct.pack("<3i", 0, 0, -1))
+        receive(client, 1)
+        samples = []
+        for _ in range(8):
+            start = time.perf_counter()
+            send_packet(client, 2, struct.pack("<5f", 0, 1, 0, 0, 0))
+            send_packet(client, 18, struct.pack("<BiiiBB", 1, 0, 3, -3, 5, 6))
+            receive(client, 19, lambda data: struct.unpack_from("<3i", data) == (0, 3, -2))
+            samples.append(time.perf_counter() - start)
+            receive(client, 10)
+            with closing(sqlite3.connect(self.database)) as database, database:
+                database.execute("DELETE FROM Blocks WHERE ChunkId=? AND X=0 AND Y=3 AND Z=14", (chunk,))
+        self.assertLess(statistics.median(samples[2:]), 0.075, f"Placement round trips: {samples}")
+
     def test_place_mine_collect_and_chunk_unload(self):
         self.seed("Alice", 0, 0.6, 2)
         self.seed("Bob", 3, 0.6, 2)
@@ -263,6 +425,7 @@ class BlockNetworkTests(ServerFixture):
             send_packet(alice, 18, struct.pack("<BiiiBB", 0, 0, 2, 1, 5, 6))
             update = receive(alice, 19, lambda payload: struct.unpack_from("<3i", payload) == (0, 2, 1))
             self.assertEqual(struct.unpack_from("<i", update, 12)[0], health)
+        receive(alice, 10)
         self.assertFalse(any(code == 19 for code, _ in packets_until_chat(bob, "unloaded-check")))
         with sqlite3.connect(self.database) as database:
             self.assertEqual(database.execute("SELECT Count FROM InventorySlots WHERE PlayerId = "

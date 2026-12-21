@@ -47,9 +47,15 @@ try
         !observer.VisiblePlayers.Contains(far.Id) && observer.VisibleSleepers.Count == 0, "default range");
     replication.UpdateRenderDistance(observer, 3);
     Check(observer.VisiblePlayers.Contains(far.Id) && observer.VisibleSleepers.Count == 1, "expanded range");
-    target.Transform.PositionY = 32;
+    target.Transform.PositionY = 48;
     replication.RefreshVisibility();
-    Check(!observer.VisiblePlayers.Contains(target.Id), "vertical range");
+    Check(observer.VisiblePlayers.Contains(target.Id), "vertical range boundary");
+    target.Transform.PositionY = 64;
+    replication.RefreshVisibility();
+    Check(!observer.VisiblePlayers.Contains(target.Id), "vertical range exclusion");
+    target.Transform.PositionY = -48;
+    replication.RefreshVisibility();
+    Check(observer.VisiblePlayers.Contains(target.Id), "negative vertical range boundary");
     target.Transform.PositionY = 0;
     replication.UpdateRenderDistance(observer, 1000);
     Check(observer.RenderDistance == WorldSettings.MaxRenderDistance && observer.VisiblePlayers.Contains(target.Id), "maximum range");

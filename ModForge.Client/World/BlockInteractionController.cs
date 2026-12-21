@@ -1,15 +1,22 @@
 using System;
+using System.Buffers.Binary;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
 using Microsoft.Xna.Framework;
 using ModForge.Client.Items;
 using ModForge.Client.Entities;
 using PlayerEntity = ModForge.Client.Entities.Player;
 using ModForge.Client.Scenes;
 using ModForge.Core.Network;
+using ModForge.Core;
 
 namespace ModForge.Client.World;
 
 public static class BlockInteractionController
 {
+    private static readonly (int x, int y, int z)[] Offsets =
+        [(-1, 0, 0), (1, 0, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1)];
     public static bool Process(NetworkPacket packet, Action<BlockInteractionUpdate> apply)
     {
         if (packet.Code != BlockInteractionProtocol.UpdateCode) return false;
@@ -22,14 +29,138 @@ public static class BlockInteractionController
         if ((!hit && !use) || playerTargeted || scene.Player.SelectedBlock is not { } block ||
             scene.Inventory.Own == null || !scene.HasInitialState || scene.Player.IsDead || scene.IsPaused) return false;
         int slot = scene.PlayerHUD.SelectedSlot;
-        if (!hit && !BlockItems.IsBlock(scene.Inventory.ItemAt(slot))) return false;
+        var item = scene.Inventory.ItemAt(slot);
+        if (!hit && !BlockItems.IsBlock(item)) return false;
         var ray = new Ray(scene.Camera.Position, scene.Camera.Forward);
         if (!Face(ray, block.BoundingBox, out byte face)) return false;
         var position = block.Position;
         var request = new BlockInteractionRequest(hit ? BlockInteractionProtocol.Mine : BlockInteractionProtocol.Place,
             (int)position.X, (int)position.Y, (int)position.Z, face, (byte)slot);
-        PlayerNetworkSync.SendTransform(scene.Player.Position, scene.Camera.Rotation);
-        return Client.TrySend(new(BlockInteractionProtocol.RequestCode, BlockInteractionProtocol.WriteRequest(request)));
+        if (hit && !scene.BlockPredictions.CanMine()) return true;
+        scene.Player.NetworkSync.SendTransform(scene.Player.Position, scene.Camera.Rotation);
+        int id = scene.BlockPredictions.NextId();
+        byte[] payload = new byte[BlockInteractionProtocol.RequestSize + 4];
+        BlockInteractionProtocol.WriteRequest(request).CopyTo(payload, 0);
+        BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(BlockInteractionProtocol.RequestSize), id);
+        if (!Client.TrySend(new(BlockInteractionProtocol.PredictedRequestCode, payload))) return false;
+        if (hit) scene.BlockPredictions.MineSent();
+        var offset = hit ? (0, 0, 0) : Offsets[face];
+        var key = (request.X + offset.Item1, request.Y + offset.Item2, request.Z + offset.Item3);
+        int damage = hit && item != null ? Math.Max(1, item.PredictMiningDamage(block)) : 1;
+        scene.BlockPredictions.Predict(id, key, hit, item?.BlockType?.FullName, damage);
+        return true;
+    }
+
+    public sealed class BlockPredictions(GameScene scene)
+    {
+        private sealed record Pending(int Id, bool Mine, string Type, string ReplacedFluid, int Damage, double Started);
+        private sealed class State
+        {
+            public BlockInteractionUpdate Confirmed;
+            public readonly List<Pending> Pending = [];
+        }
+
+        private readonly Dictionary<(int x, int y, int z), State> states = new();
+        private int nextId;
+        private double clock;
+        private long lastMineTicks;
+        public int NextId() => nextId = nextId == int.MaxValue ? 1 : nextId + 1;
+        public bool CanMine() => lastMineTicks == 0 || Stopwatch.GetElapsedTime(lastMineTicks).TotalSeconds >= 0.2;
+        public void MineSent() => lastMineTicks = Stopwatch.GetTimestamp();
+
+        public void Predict(int id, (int x, int y, int z) key, bool mine, string type, int damage)
+        {
+            if (!scene.IsChunkInitialized(key)) return;
+            var block = scene.GetChunkBlock(key);
+            if (!states.TryGetValue(key, out var state))
+            {
+                if ((mine && block == null) || (!mine && (type == null || (block != null && !block.IsFluid)))) return;
+                state = new State { Confirmed = Snapshot(key, block) };
+                states.Add(key, state);
+            }
+            state.Pending.Add(new Pending(id, mine, type, block?.IsFluid == true ? block.GetType().FullName : null, damage, clock));
+            Render(key, state);
+        }
+
+        public void ApplyServer(BlockInteractionUpdate update)
+        {
+            var key = (update.X, update.Y, update.Z);
+            if (states.TryGetValue(key, out var state))
+            {
+                state.Confirmed = update;
+                Render(key, state);
+            }
+            else scene.ApplyBlockUpdate(update);
+        }
+
+        public bool Process(NetworkPacket packet)
+        {
+            if (packet.Code != BlockInteractionProtocol.PredictionResultCode) return false;
+            if (!BlockInteractionProtocol.TryReadPredictionResult(packet.Data, out int id, out var updates))
+            {
+                Console.Error.WriteLine("Invalid block prediction response.");
+                return true;
+            }
+            var update = updates.Length > 0 ? updates[0] : null;
+            foreach (var (key, state) in states.ToArray())
+            {
+                if (!state.Pending.Any(p => p.Id == id)) continue;
+                if (update != null && (update.X, update.Y, update.Z) != key)
+                {
+                    Console.Error.WriteLine("Block prediction response coordinates do not match.");
+                    return true;
+                }
+                for (int i = 1; i < updates.Length; i++) ApplyServer(updates[i]);
+                state.Pending.RemoveAll(p => p.Id == id);
+                if (update != null) state.Confirmed = update;
+                Render(key, state);
+                if (state.Pending.Count == 0) states.Remove(key);
+                return true;
+            }
+            for (int i = 1; i < updates.Length; i++) ApplyServer(updates[i]);
+            if (update != null) ApplyServer(update);
+            return true;
+        }
+
+        public void Update(double delta)
+        {
+            if (double.IsFinite(delta) && delta > 0) clock += delta;
+            foreach (var (key, state) in states.ToArray())
+            {
+                if (state.Pending.Count == 0 || clock - state.Pending[0].Started < 5) continue;
+                Console.Error.WriteLine("Block prediction timed out; restoring the last confirmed state.");
+                scene.ApplyBlockUpdate(state.Confirmed);
+                states.Remove(key);
+            }
+        }
+
+        public void ForgetChunk((int x, int y, int z) chunk)
+        {
+            foreach (var key in states.Keys.Where(key =>
+                (int)Math.Floor((double)key.x / WorldSettings.ChunkSize) == chunk.x &&
+                (int)Math.Floor((double)key.y / WorldSettings.ChunkSize) == chunk.y &&
+                (int)Math.Floor((double)key.z / WorldSettings.ChunkSize) == chunk.z).ToArray())
+                states.Remove(key);
+        }
+
+        private void Render((int x, int y, int z) key, State state)
+        {
+            var value = state.Confirmed;
+            foreach (var pending in state.Pending)
+            {
+                if (pending.Mine && value.Health > 0)
+                    value = value.Health <= pending.Damage ? new(key.x, key.y, key.z, "", 0) :
+                        value with { Health = value.Health - pending.Damage };
+                else if (!pending.Mine && pending.Type != null &&
+                         (value.Health == 0 || (pending.ReplacedFluid != null && value.Type == pending.ReplacedFluid)))
+                    value = new(key.x, key.y, key.z, pending.Type, 20);
+            }
+            scene.ApplyBlockUpdate(value);
+        }
+
+        private static BlockInteractionUpdate Snapshot((int x, int y, int z) key, Blocks.Block block) =>
+            block == null ? new(key.x, key.y, key.z, "", 0) :
+                new(key.x, key.y, key.z, block.GetType().FullName, block.Health.Value);
     }
 
     private static bool Face(Ray ray, BoundingBox box, out byte face)

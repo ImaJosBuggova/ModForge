@@ -90,7 +90,7 @@ public class SingleplayerScene(ModForge game, string message = null) : Scene(gam
             try
             {
                 launch.GetAwaiter().GetResult();
-                Game.Scene = new GameScene(Game);
+                Game.Scene = new GameScene(Game, loadInitialChunks: true);
                 Game.Components.Add(new SingleplayerSessionControls(Game, session));
                 return;
             }
@@ -101,6 +101,8 @@ public class SingleplayerScene(ModForge game, string message = null) : Scene(gam
                 Console.WriteLine(status);
                 session = null;
                 launch = null;
+                worldList.Visible = worldList.Enabled = !creating;
+                nameInput.Visible = nameInput.Enabled = creating;
             }
         }
 
@@ -166,6 +168,8 @@ public class SingleplayerScene(ModForge game, string message = null) : Scene(gam
     private void StartWorld(string save)
     {
         status = "Starting local server...";
+        worldList.Visible = worldList.Enabled = false;
+        nameInput.Visible = nameInput.Enabled = false;
         session = new SingleplayerSession(Game);
         launch = session.StartAsync(save);
     }
@@ -213,6 +217,13 @@ public class SingleplayerScene(ModForge game, string message = null) : Scene(gam
     {
         GraphicsDevice.Clear(GUITheme.Background);
         batch.Begin();
+        if (launch != null)
+        {
+            Text("LOADING WORLD", new Rectangle(Left, Top + 180, Width, 50), Color.White);
+            Text(status, new Rectangle(Left, Top + 240, Width, 50), Color.White);
+            batch.End();
+            return;
+        }
         Text(deleteCandidate != null ? "DELETE WORLD" : creating ? "CREATE WORLD" : "SINGLEPLAYER", new Rectangle(Left, Top, Width, 50), Color.White);
         if (deleteCandidate != null)
         {

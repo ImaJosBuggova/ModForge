@@ -83,6 +83,35 @@ sealed class CheckInventory(ModForge.Client.ModForge game, TcpClient peer) : Gam
         Input([], Point.Zero, ButtonState.Pressed);
         Input([], Point.Zero, ButtonState.Released);
         if (selected.GetValue(inventory) != null || peer.Available != 0) throw new Exception("Outside click did not cancel pickup");
+        var catalog = new[]
+        {
+            new RecipeDefinition("test:recipe", "test:output", 1, 1000, [new RecipeIngredient("test:changed", 1)]),
+            new RecipeDefinition("test:missing", "test:missing", 1, 1000, [new RecipeIngredient("test:none", 1)])
+        };
+        inventory.Process(new NetworkPacket(CraftingProtocol.CatalogCode, CraftingProtocol.Serialize(catalog)));
+        var tabsBounds = (Rectangle)type.GetProperty("TabsBounds", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(inventory)!;
+        var craftingTab = new Point(tabsBounds.X + tabsBounds.Width * 3 / 4, tabsBounds.Center.Y);
+        Input([], craftingTab, ButtonState.Pressed);
+        Input([], craftingTab, ButtonState.Released);
+        var available = (RecipeDefinition[])type.GetMethod("AvailableRecipes", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(inventory, null)!;
+        if (available.Length != 1 || available[0].Id != "test:recipe") throw new Exception("Incorrect craftable recipes");
+        var full = Enumerable.Repeat<InventorySlot>(new("test:full", InventoryProtocol.MaxStack), InventoryProtocol.SlotCount).ToArray();
+        full[0] = new("test:changed", 2);
+        if (CraftingProtocol.HasOutputSpace(catalog[0], full)) throw new Exception("Full inventory accepted crafting output");
+        full[0] = new("test:changed", 1);
+        if (!CraftingProtocol.HasOutputSpace(catalog[0], full)) throw new Exception("Consumed slot should fit crafting output");
+        inventory.Draw(time);
+        var craft = ((Rectangle)type.GetMethod("CraftButtonBounds", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(inventory, [0])!).Center;
+        Input([], craft, ButtonState.Pressed);
+        Input([], craft, ButtonState.Released);
+        var craftPacket = peer.GetStream().HandlePacket() ?? throw new Exception("Missing crafting request");
+        if (craftPacket.Code != CraftingProtocol.RequestCode ||
+            !CraftingProtocol.TryDeserialize<string>(craftPacket.Data, out var recipeId) || recipeId != "test:recipe")
+            throw new Exception("Incorrect crafting request");
+        Input([], craft, ButtonState.Pressed);
+        Input([], craft, ButtonState.Released);
+        if (peer.Available != 0) throw new Exception("Duplicate crafting request");
+        inventory.Process(new NetworkPacket(CraftingProtocol.StatusCode, CraftingProtocol.Serialize(new CraftingStatus("Done", 0))));
         type.GetMethod("Open", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(inventory, [new InventoryState(2, true, slots)]);
         Click(1);

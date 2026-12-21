@@ -12,6 +12,7 @@
     <ApplicationIcon>Icon.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Rendering/SunShadows.mgfxo" LogicalName="ModForge.Client.SunShadows.mgfxo" />
     <None Remove="Icon.ico" />
     <None Remove="Icon.bmp" />
   </ItemGroup>
@@ -37,9 +38,11 @@
   </Target>
   <Target Name="PublishBaseClientMod" AfterTargets="Publish" Condition="'$(BuildBaseMods)' != 'false'">
     <ItemGroup>
-      <BaseClientModFiles Include="$(TargetDir)Mods/Base/**/*" />
+      <BaseClientModFiles Include="$(TargetDir)Mods/Base/*" />
+      <BaseClientModAssets Include="../BaseMod/Client/Assets/**/*" />
     </ItemGroup>
     <Copy SourceFiles="@(BaseClientModFiles)" DestinationFiles="@(BaseClientModFiles->'$(PublishDir)Mods/Base/%(RecursiveDir)%(Filename)%(Extension)')" />
+    <Copy SourceFiles="@(BaseClientModAssets)" DestinationFiles="@(BaseClientModAssets->'$(PublishDir)Mods/Base/Assets/%(RecursiveDir)%(Filename)%(Extension)')" />
   </Target>
   <Target Name="BuildLocalServer" AfterTargets="Build" Condition="'$(BuildLocalServer)' != 'false'">
     <MSBuild Projects="../ModForge.Server/ModForge.Server.csproj" Targets="Restore;Build"

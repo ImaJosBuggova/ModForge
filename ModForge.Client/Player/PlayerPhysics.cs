@@ -27,8 +27,14 @@ public class PlayerPhysics(Player player) : GameObject(player)
     public void Update(float delta)
     {
         bool wasGrounded = IsGrounded;
-        // Apply gravity
-        _verticalVelocity += Gravity * delta;
+        bool swimming = TouchesFluid();
+        _verticalVelocity += (swimming ? -5f : Gravity) * delta;
+        if (swimming)
+        {
+            _verticalVelocity = Math.Max(_verticalVelocity, -3f);
+            if (!Scene.IsPaused && Scene.InputManager.IsPressed("Jump"))
+                _verticalVelocity = 3f;
+        }
 
         // Jump
         if (!Scene.IsPaused && IsGrounded && Scene.InputManager.IsJustPressed("Jump"))
@@ -60,6 +66,18 @@ public class PlayerPhysics(Player player) : GameObject(player)
         JustLanded = false;
     }
 
+    private bool TouchesFluid()
+    {
+        var bounds = Parent.PlayerBounds;
+        foreach (var chunk in Scene.ChunksIntersecting(bounds))
+        {
+            collisionCandidates.Clear();
+            chunk.Octree.Query(bounds, collisionCandidates);
+            if (collisionCandidates.Any(block => block.IsFluid && block.BoundingBox.Intersects(bounds))) return true;
+        }
+        return false;
+    }
+
     bool MoveVertical(float deltaY)
     {
         return MoveWithCollisionSteps(new Vector3(0, deltaY, 0));
@@ -78,11 +96,11 @@ public class PlayerPhysics(Player player) : GameObject(player)
             Parent.PlayerBounds.Max + new Vector3(0, -0.05f, 0)
         );
 
-        foreach (var chunk in Scene.OfType<Chunk>().Where(c => c.Octree.Bounds.Intersects(feet)))
+        foreach (var chunk in Scene.ChunksIntersecting(feet))
         {
             collisionCandidates.Clear();
             chunk.Octree.Query(feet, collisionCandidates);
-            if (collisionCandidates.Any(b => b.BoundingBox.Intersects(feet)))
+            if (collisionCandidates.Any(b => b.IsSolid && b.BoundingBox.Intersects(feet)))
                 return true;
         }
 
@@ -139,16 +157,43 @@ public class PlayerPhysics(Player player) : GameObject(player)
 
     bool CollidesWithWorld()
     {
-        var bounds = Parent.PlayerBounds;
-        foreach (var item in Scene)
+        return CollidesAt(Parent.Position);
+    }
+
+    internal bool CanFollowServerPath(Vector3 from, Vector3 to)
+    {
+        var x = new Vector3(to.X, from.Y, from.Z);
+        var z = new Vector3(to.X, from.Y, to.Z);
+        return PathClear(from, x) && PathClear(x, z) && PathClear(z, to);
+    }
+
+    private bool PathClear(Vector3 from, Vector3 to)
+    {
+        int steps = Math.Max(1, (int)Math.Ceiling(Vector3.Distance(from, to) / MaxCollisionStep));
+        for (int step = 1; step <= steps; step++)
+            if (CollidesAt(Vector3.Lerp(from, to, (float)step / steps))) return false;
+        return true;
+    }
+
+    private bool CollidesAt(Vector3 feet)
+    {
+        var bounds = new BoundingBox(feet + new Vector3(-0.3f, 0, -0.3f), feet + new Vector3(0.3f, 1.9f, 0.3f));
+        foreach (var chunk in Scene.ChunksIntersecting(bounds))
         {
-            if (item is not Chunk chunk || !chunk.Octree.Bounds.Intersects(bounds)) continue;
             collisionCandidates.Clear();
             chunk.Octree.Query(bounds, collisionCandidates);
             foreach (var block in collisionCandidates)
-                if (block.BoundingBox.Intersects(bounds)) return true;
+                if (block.IsSolid && Overlaps(bounds, block.BoundingBox)) return true;
         }
 
         return false;
+    }
+
+    private static bool Overlaps(BoundingBox player, BoundingBox block)
+    {
+        const float epsilon = 0.0001f;
+        return player.Min.X < block.Max.X - epsilon && player.Max.X > block.Min.X + epsilon &&
+            player.Min.Y < block.Max.Y - epsilon && player.Max.Y > block.Min.Y + epsilon &&
+            player.Min.Z < block.Max.Z - epsilon && player.Max.Z > block.Min.Z + epsilon;
     }
 }

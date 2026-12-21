@@ -122,12 +122,100 @@ public sealed class InventoryService(DbFactory dbFactory, WorldGeometry geometry
         if (player.Player == null) return false;
         lock (Server.SyncRoot)
         {
-            var slots = Load(player.Player.Id, false).Slots;
+            int playerId = player.Player.Id;
+            using var context = dbFactory.CreateDbContext();
+            var connection = context.Database.GetDbConnection();
+            connection.Open();
+            using var transaction = connection.BeginTransaction();
+            EnsureInitialized(connection, transaction, playerId);
+            var slots = ReadSlots(connection, transaction, playerId);
             int index = Array.FindIndex(slots, slot => slot?.ItemId == itemId);
             if (index < 0) return false;
             var item = slots[index]!;
-            return SetSlot(player.Player.Id, index, item.Count == 1 ? null : item with { Count = item.Count - 1 });
+            using (var command = Command(connection, transaction, item.Count == 1
+                ? "DELETE FROM InventorySlots WHERE PlayerId = @player AND Slot = @slot"
+                : "UPDATE InventorySlots SET Count = Count - 1 WHERE PlayerId = @player AND Slot = @slot"))
+            {
+                Add(command, "@player", playerId);
+                Add(command, "@slot", index);
+                if (command.ExecuteNonQuery() != 1)
+                    throw new InvalidOperationException("The consumed inventory slot no longer exists.");
+            }
+            slots[index] = item.Count == 1 ? null : item with { Count = item.Count - 1 };
+            transaction.Commit();
+            Send(player, new InventoryState(playerId, false, slots));
+            return true;
         }
+    }
+
+    public bool CanCraft(NetworkPlayer player, RecipeDefinition recipe)
+    {
+        if (player.Player == null || !CraftingProtocol.IsValid(recipe)) return false;
+        lock (Server.SyncRoot)
+            return ApplyRecipe(Load(player.Player.Id, false).Slots, recipe);
+    }
+
+    public bool TryCraft(NetworkPlayer player, RecipeDefinition recipe)
+    {
+        if (player.Player == null || !CraftingProtocol.IsValid(recipe)) return false;
+        lock (Server.SyncRoot)
+        {
+            using var context = dbFactory.CreateDbContext();
+            var connection = context.Database.GetDbConnection();
+            connection.Open();
+            using var transaction = connection.BeginTransaction();
+            EnsureInitialized(connection, transaction, player.Player.Id);
+            var slots = ReadSlots(connection, transaction, player.Player.Id);
+            if (!ApplyRecipe(slots, recipe)) return false;
+            using (var delete = Command(connection, transaction, "DELETE FROM InventorySlots WHERE PlayerId = @player"))
+            {
+                Add(delete, "@player", player.Player.Id);
+                delete.ExecuteNonQuery();
+            }
+            for (int index = 0; index < slots.Length; index++)
+                if (slots[index] is { } slot) InsertSlot(connection, transaction, player.Player.Id, index, slot);
+            transaction.Commit();
+            Send(player, new InventoryState(player.Player.Id, false, slots));
+            return true;
+        }
+    }
+
+    private bool ApplyRecipe(InventorySlot?[] slots, RecipeDefinition recipe)
+    {
+        if (!CraftingProtocol.HasIngredients(recipe, slots)) return false;
+        foreach (var ingredient in recipe.Ingredients)
+        {
+            int remaining = ingredient.Count;
+            for (int index = 0; index < InventoryProtocol.StorageSlotCount && remaining > 0; index++)
+            {
+                if (slots[index] is not { Durability: null } slot || slot.ItemId != ingredient.ItemId) continue;
+                int used = Math.Min(remaining, slot.Count);
+                slots[index] = slot.Count == used ? null : slot with { Count = slot.Count - used };
+                remaining -= used;
+            }
+        }
+
+        ModDurableItem? tool = null;
+        bool durable = registry?.TryGetDurableItem(recipe.OutputItemId, out tool) == true;
+        int? durability = durable ? tool!.MaxDurability : null;
+        bool singleItem = durable || registry?.TryGetEquipmentKind(recipe.OutputItemId, out _) == true;
+        int output = recipe.OutputCount;
+        for (int index = 0; index < InventoryProtocol.StorageSlotCount && output > 0; index++)
+        {
+            if (singleItem || slots[index] is not { Durability: null } slot ||
+                slot.ItemId != recipe.OutputItemId || slot.Count >= InventoryProtocol.MaxStack) continue;
+            int added = Math.Min(output, InventoryProtocol.MaxStack - slot.Count);
+            slots[index] = slot with { Count = slot.Count + added };
+            output -= added;
+        }
+        for (int index = 0; index < InventoryProtocol.StorageSlotCount && output > 0; index++)
+        {
+            if (slots[index] != null) continue;
+            int added = singleItem ? 1 : Math.Min(output, InventoryProtocol.MaxStack);
+            slots[index] = new InventorySlot(recipe.OutputItemId, added, durability);
+            output -= added;
+        }
+        return output == 0;
     }
 
     public bool TryWearItem(NetworkPlayer player, int slot, InventorySlot expected)

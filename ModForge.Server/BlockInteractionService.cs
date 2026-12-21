@@ -2,6 +2,7 @@ using System.Numerics;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Buffers.Binary;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using ModForge.Core;
@@ -15,17 +16,48 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
 {
     private const float Reach = 5f;
     private readonly object interactionLock = new();
+    private FluidSimulation? fluids;
+    private Timer? fluidTimer;
     private readonly ConditionalWeakTable<NetworkPlayer, ConcurrentDictionary<(int, int, int), byte>> sentChunks = new();
     private static readonly (int x, int y, int z)[] Faces =
         [(-1, 0, 0), (1, 0, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1)];
     private readonly record struct ChunkBlock(byte X, byte Y, byte Z, string Type, int Health);
 
+    public void StartFlow()
+    {
+        lock (interactionLock)
+        {
+            if (fluidTimer != null || registry.FluidTypes.Length == 0) return;
+            fluids = new FluidSimulation(dbFactory, registry, IsChunkActive, invalidateGeometry, Broadcast);
+            fluidTimer = new Timer(_ =>
+            {
+                lock (interactionLock)
+                {
+                    try { fluids?.Tick(); }
+                    catch (Exception exception) { Console.Error.WriteLine($"Fluid tick failed: {exception.Message}"); }
+                }
+            }, null, TimeSpan.FromMilliseconds(250), TimeSpan.FromMilliseconds(250));
+        }
+    }
+
+    public void StopFlow()
+    {
+        lock (interactionLock)
+        {
+            fluidTimer?.Dispose();
+            fluidTimer = null;
+            fluids = null;
+        }
+    }
+
     public void ChunkSent(NetworkPlayer player, int x, int y, int z)
     {
         lock (interactionLock)
         {
+            bool wasActive = fluids != null && IsChunkActive((x, y, z));
             sentChunks.GetOrCreateValue(player).TryAdd((x, y, z), 0);
             SendChangedBlocks(player, x, y, z);
+            if (!wasActive) fluids?.ActivateChunk(x, y, z);
         }
     }
 
@@ -34,8 +66,10 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
         lock (interactionLock)
         {
             if (!player.Connected || !sendSnapshot()) return;
+            bool wasActive = fluids != null && IsChunkActive((x, y, z));
             sentChunks.GetOrCreateValue(player).TryAdd((x, y, z), 0);
             SendChangedBlocks(player, x, y, z);
+            if (!wasActive) fluids?.ActivateChunk(x, y, z);
         }
     }
 
@@ -65,7 +99,8 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
 
     public void ChunkUnloaded(NetworkPlayer player, int x, int y, int z)
     {
-        if (sentChunks.TryGetValue(player, out var chunks)) chunks.TryRemove((x, y, z), out _);
+        lock (interactionLock)
+            if (sentChunks.TryGetValue(player, out var chunks)) chunks.TryRemove((x, y, z), out _);
     }
 
     public bool HandlePacket(NetworkPlayer player, NetworkPacket packet)
@@ -79,24 +114,46 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
             }
             return true;
         }
-        if (packet.Code != BlockInteractionProtocol.RequestCode) return false;
-        if (packet.Data.Length != BlockInteractionProtocol.RequestSize ||
-            !BlockInteractionProtocol.TryReadRequest(packet.Data, out var request)) return true;
+        bool predicted = packet.Code == BlockInteractionProtocol.PredictedRequestCode;
+        if (packet.Code != BlockInteractionProtocol.RequestCode && !predicted) return false;
+        if (packet.Data.Length != BlockInteractionProtocol.RequestSize + (predicted ? 4 : 0)) return true;
+        byte[] requestData = predicted ? packet.Data[..BlockInteractionProtocol.RequestSize] : packet.Data;
+        if (!BlockInteractionProtocol.TryReadRequest(requestData, out var request)) return true;
         lock (interactionLock)
         {
-            PlayerTransformData transform;
+            PlayerTransformData? transform = null;
             lock (Server.SyncRoot)
             {
-                if (invalidateGeometry == null || player.Player == null || !player.Connected || !player.HasTransform ||
-                    player.AwaitingCorrection || player.Stats.Get<int>("Health").Value <= 0) return true;
-                transform = player.Transform;
+                if (player.Player != null && player.Connected && player.HasTransform &&
+                    !player.AwaitingCorrection && player.Stats.Get<int>("Health").Value > 0)
+                    transform = player.Transform;
             }
-            Apply(player, request, transform);
+            bool responded = false;
+            void Confirm(IReadOnlyList<BlockInteractionUpdate> updates)
+            {
+                var result = BlockInteractionProtocol.WritePredictionResult(
+                    BinaryPrimitives.ReadInt32LittleEndian(packet.Data.AsSpan(BlockInteractionProtocol.RequestSize)), updates);
+                try { player.Stream.SendPacket(new(BlockInteractionProtocol.PredictionResultCode, result)); }
+                catch (IOException exception) { Console.Error.WriteLine($"Block prediction response failed: {exception.Message}"); }
+                catch (ObjectDisposedException exception) { Console.Error.WriteLine($"Block prediction response failed: {exception.Message}"); }
+                responded = true;
+            }
+            if (transform != null) Apply(player, request, transform, predicted ? Confirm : null);
+            if (predicted && !responded)
+            {
+                var result = new byte[4];
+                BinaryPrimitives.WriteInt32LittleEndian(result,
+                    BinaryPrimitives.ReadInt32LittleEndian(packet.Data.AsSpan(BlockInteractionProtocol.RequestSize)));
+                try { player.Stream.SendPacket(new(BlockInteractionProtocol.PredictionResultCode, result)); }
+                catch (IOException exception) { Console.Error.WriteLine($"Block prediction response failed: {exception.Message}"); }
+                catch (ObjectDisposedException exception) { Console.Error.WriteLine($"Block prediction response failed: {exception.Message}"); }
+            }
         }
         return true;
     }
 
-    private void Apply(NetworkPlayer player, BlockInteractionRequest request, PlayerTransformData transform)
+    private void Apply(NetworkPlayer player, BlockInteractionRequest request, PlayerTransformData transform,
+        Action<IReadOnlyList<BlockInteractionUpdate>>? confirm)
     {
         if (!float.IsFinite(transform.PositionX) || !float.IsFinite(transform.PositionY) ||
             !float.IsFinite(transform.PositionZ) || !float.IsFinite(transform.RotationX) ||
@@ -107,6 +164,15 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
         var target = (request.X, request.Y, request.Z);
         var targetChunk = ChunkOf(target);
         if (!WasSent(player, targetChunk)) return;
+        var end = eye + direction * Reach;
+        var min = Vector3.Min(eye, end) - new Vector3(1.5f);
+        var max = Vector3.Max(eye, end) + new Vector3(1.5f);
+        int minX = Math.Min((int)Math.Ceiling(min.X), target.X - 2);
+        int minY = Math.Min((int)Math.Ceiling(min.Y), target.Y - 2);
+        int minZ = Math.Min((int)Math.Ceiling(min.Z), target.Z - 2);
+        int maxX = Math.Max((int)Math.Floor(max.X), target.X + 2);
+        int maxY = Math.Max((int)Math.Floor(max.Y), target.Y + 2);
+        int maxZ = Math.Max((int)Math.Floor(max.Z), target.Z + 2);
 
         using var context = dbFactory.CreateDbContext();
         var chunks = new Dictionary<(int, int, int), Chunk>();
@@ -125,10 +191,19 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
         {
             if (blockIndexes.TryGetValue(key, out var existing)) return existing;
             var chunk = GetChunk(key);
+            int left = key.Item1 * WorldSettings.ChunkSize;
+            int bottom = key.Item2 * WorldSettings.ChunkSize;
+            int back = key.Item3 * WorldSettings.ChunkSize;
             IEnumerable<ChunkBlock> source = chunk.Id == 0
-                ? chunk.Blocks.Select(block => new ChunkBlock(block.X, block.Y, block.Z, block.Type, block.Health))
+                ? chunk.Blocks.Where(block => block.X + left >= minX && block.X + left <= maxX &&
+                        block.Y + bottom >= minY && block.Y + bottom <= maxY &&
+                        block.Z + back >= minZ && block.Z + back <= maxZ)
+                    .Select(block => new ChunkBlock(block.X, block.Y, block.Z, block.Type, block.Health))
                 : context.Blocks.AsNoTracking()
-                    .Where(block => EF.Property<int?>(block, "ChunkId") == chunk.Id)
+                    .Where(block => EF.Property<int?>(block, "ChunkId") == chunk.Id &&
+                        block.X >= minX - left && block.X <= maxX - left &&
+                        block.Y >= minY - bottom && block.Y <= maxY - bottom &&
+                        block.Z >= minZ - back && block.Z <= maxZ - back)
                     .Select(block => new ChunkBlock(block.X, block.Y, block.Z, block.Type, block.Health))
                     .AsEnumerable();
             var index = new Dictionary<(int, int, int), ChunkBlock>();
@@ -158,16 +233,16 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
         float nearest = Reach;
         (int, int, int)? hit = null;
         int hitFace = -1;
-        var end = eye + direction * Reach;
-        var min = Vector3.Min(eye, end) - new Vector3(0.5f);
-        var max = Vector3.Max(eye, end) + new Vector3(0.5f);
-        for (int x = (int)Math.Ceiling(min.X); x <= Math.Floor(max.X); x++)
-        for (int y = (int)Math.Ceiling(min.Y); y <= Math.Floor(max.Y); y++)
-        for (int z = (int)Math.Ceiling(min.Z); z <= Math.Floor(max.Z); z++)
+        var rayMin = Vector3.Min(eye, end) - new Vector3(0.5f);
+        var rayMax = Vector3.Max(eye, end) + new Vector3(0.5f);
+        for (int x = (int)Math.Ceiling(rayMin.X); x <= Math.Floor(rayMax.X); x++)
+        for (int y = (int)Math.Ceiling(rayMin.Y); y <= Math.Floor(rayMax.Y); y++)
+        for (int z = (int)Math.Ceiling(rayMin.Z); z <= Math.Floor(rayMax.Z); z++)
         {
             var center = new Vector3(x, y, z);
             if (RayBox(eye, direction, center - new Vector3(0.5f), center + new Vector3(0.5f), nearest,
-                    out float distance, out int face) && Find((x, y, z)).HasValue && distance < nearest)
+                    out float distance, out int face) && Find((x, y, z)) is { } candidate &&
+                    !registry.TryGetFluid(candidate.Type, out _, out _) && distance < nearest)
             {
                 nearest = distance;
                 hit = (x, y, z);
@@ -184,8 +259,12 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
             GetChunk(targetChunk).Id == 0) return;
         var targetBlock = request.Action == BlockInteractionProtocol.Mine ? FindTracked(target) : null;
         if (request.Action == BlockInteractionProtocol.Mine && targetBlock == null) return;
+        long mineTicks = Stopwatch.GetTimestamp();
+        long mineInterval = (long)(Stopwatch.Frequency * 0.15);
+        // Permit brief network bunching without increasing the sustained mining rate.
+        long mineGrace = (long)(Stopwatch.Frequency * 0.1);
         if (request.Action == BlockInteractionProtocol.Mine && player.LastMineTicks != 0 &&
-            Stopwatch.GetElapsedTime(player.LastMineTicks).TotalSeconds < 0.15) return;
+            mineTicks + mineGrace < player.LastMineTicks + mineInterval) return;
         var updates = new List<BlockInteractionUpdate>();
         string? droppedItem = null;
         int miningDamage = 1;
@@ -221,11 +300,11 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
                 Add(command, "@durability", wornTool.Durability!.Value);
                 if (command.ExecuteNonQuery() != 1) return;
             }
-            player.LastMineTicks = Stopwatch.GetTimestamp();
             minedBlock.HealthStat.Value = Math.Max(0, minedBlock.HealthStat.Value - miningDamage);
             if (minedBlock.Health == 0)
             {
-                if (registry.TryGetBlock(minedBlock.Type, out var definition)) droppedItem = definition.ItemId;
+                if ((!registry.TryGetFluid(minedBlock.Type, out _, out int fluidLevel) || fluidLevel == 0) &&
+                    registry.TryGetBlock(minedBlock.Type, out var definition)) droppedItem = definition.ItemId;
                 context.Blocks.Remove(minedBlock);
                 updates.Add(new(target.Item1, target.Item2, target.Item3, "", 0));
                 foreach (var face in Faces)
@@ -257,7 +336,9 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
                 Math.Abs((long)position.Item2) > BlockInteractionProtocol.MaxCoordinate ||
                 Math.Abs((long)position.Item3) > BlockInteractionProtocol.MaxCoordinate) return;
             var key = ChunkOf(position);
-            if (!WasSent(player, key) || GetChunk(key).Id == 0 || Find(position).HasValue ||
+            var existing = Find(position);
+            if (!WasSent(player, key) || GetChunk(key).Id == 0 ||
+                (existing.HasValue && !registry.TryGetFluid(existing.Value.Type, out _, out _)) ||
                 PlayerOverlaps(playerPositions, position)) return;
             var connection = context.Database.GetDbConnection();
             using var command = connection.CreateCommand();
@@ -283,6 +364,12 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
             Add(command, "@item", itemId);
             Add(command, "@count", count);
             if (command.ExecuteNonQuery() != 1) return;
+            if (existing.HasValue)
+            {
+                var replaced = FindTracked(position);
+                if (replaced == null) throw new InvalidOperationException("Fluid to replace was not found.");
+                context.Blocks.Remove(replaced);
+            }
             var local = Local(position, key);
             var block = new Block { X = (byte)local.Item1, Y = (byte)local.Item2, Z = (byte)local.Item3,
                 Type = definition.BlockType, Health = definition.MaxHealth, Opaque = definition.Opaque, Surface = true };
@@ -292,14 +379,36 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
         }
         context.SaveChanges();
         transaction.Commit();
+        if (request.Action == BlockInteractionProtocol.Mine)
+            player.LastMineTicks = player.LastMineTicks == 0 ? mineTicks :
+                Math.Max(mineTicks, player.LastMineTicks + mineInterval);
+        if (request.Action == BlockInteractionProtocol.Place || updates[0].Health == 0)
+        {
+            var changed = ChunkOf((updates[0].X, updates[0].Y, updates[0].Z));
+            invalidateGeometry(changed.Item1, changed.Item2, changed.Item3);
+        }
+        if (confirm != null)
+            confirm(updates.Where((update, index) => index == 0 ||
+                WasSent(player, ChunkOf((update.X, update.Y, update.Z)))).ToArray());
+        for (int i = 0; i < updates.Count; i++)
+        {
+            var update = updates[i];
+            var key = ChunkOf((update.X, update.Y, update.Z));
+            Broadcast(key, update, confirm != null ? player : null);
+        }
+        if (fluids != null && (request.Action == BlockInteractionProtocol.Place || updates[0].Health == 0))
+        {
+            var changedPosition = (updates[0].X, updates[0].Y, updates[0].Z);
+            bool IsFluidAt((int x, int y, int z) position) =>
+                Find(position) is { } block && registry.TryGetFluid(block.Type, out _, out _);
+            bool nearFluid = registry.TryGetFluid(updates[0].Type, out _, out _) || IsFluidAt(changedPosition) ||
+                Faces.Any(face => IsFluidAt((changedPosition.X + face.x, changedPosition.Y + face.y, changedPosition.Z + face.z))) ||
+                Faces.Where(face => face.y == 0).Any(face =>
+                    IsFluidAt((changedPosition.X + face.x, changedPosition.Y + 1, changedPosition.Z + face.z)));
+            fluids.BlockChanged(changedPosition, nearFluid);
+        }
         bool collected = request.Action != BlockInteractionProtocol.Mine || droppedItem == null ||
             inventory.Give(player.Player!.Username, new InventorySlot(droppedItem, 1), notifyOnline: false);
-        foreach (var update in updates)
-        {
-            var key = ChunkOf((update.X, update.Y, update.Z));
-            invalidateGeometry(key.Item1, key.Item2, key.Item3);
-            Broadcast(key, update);
-        }
         if (request.Action == BlockInteractionProtocol.Place || wornTool != null ||
             (request.Action == BlockInteractionProtocol.Mine && droppedItem != null && collected))
             inventory.SendInitial(player);
@@ -310,12 +419,17 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
     private bool WasSent(NetworkPlayer player, (int, int, int) key) =>
         sentChunks.TryGetValue(player, out var chunks) && chunks.ContainsKey(key);
 
-    private void Broadcast((int, int, int) key, BlockInteractionUpdate update)
+    private bool IsChunkActive((int, int, int) key) =>
+        Server.Players.Keys.Any(player => player.Connected && WasSent(player, key));
+
+    private void Broadcast((int, int, int) key, BlockInteractionUpdate update) => Broadcast(key, update, null);
+
+    private void Broadcast((int, int, int) key, BlockInteractionUpdate update, NetworkPlayer? excluded)
     {
         var packet = new NetworkPacket(BlockInteractionProtocol.UpdateCode, BlockInteractionProtocol.WriteUpdate(update));
         foreach (var player in Server.Players.Keys)
         {
-            if (!player.Connected || !WasSent(player, key)) continue;
+            if (player == excluded || !player.Connected || !WasSent(player, key)) continue;
             try { player.Stream.SendPacket(packet); }
             catch (IOException) { }
             catch (ObjectDisposedException) { }

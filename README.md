@@ -1,299 +1,219 @@
 # ModForge
 
-ModForge je prototip multiplayer 3D igre sa svijetom od blokova. Klijent koristi
-MonoGame DesktopGL, a zasebni server generira chunkove, prihvaća TCP veze i sprema
-svijet i podatke igrača u SQLite. Projekt je još u ranoj fazi razvoja.
+ModForge is an early multiplayer 3D block-world prototype. The client uses
+MonoGame DesktopGL; a separate server generates chunks, accepts TCP connections,
+and stores worlds and player data in SQLite.
 
-Cilj je stvoriti „the ultimate sandbox experience”: spoj svijeta od blokova
-nadahnutog Minecraftom, proširivosti po uzoru na Factorio u kojoj je sav sadržaj
-u modovima te igrača koji nakon odjave ostaju spavati u svijetu, po uzoru na ARK.
-To je vizija projekta, a ne opis trenutačno dovršenih mogućnosti.
+The long-term vision is an extensible sandbox with block worlds, mod-provided
+content, and players who remain asleep in the world after disconnecting. This is
+a goal, not a description of completed features.
 
-## Struktura
+## Repository
 
-- `ModForge.Client` — MonoGame klijent: izbornici, kamera, unos, igrač, fizika,
-  prikaz blokova, chunkovi i osnovni HUD.
-- `ModForge.Server` — konzolni server, generatori svijeta, upravljanje igračima
-  i SQLite baza za svaki save.
-- `ModForge.Core` — zajednički mrežni paketi, serijalizacija i konfiguracija.
-- `BaseMod` — klijentski i serverski Base plugin, teksture i generatori svijeta.
-- `tests` — integracijski testovi servera, sinkronizacije i borbe.
-- `.vscode` — konfiguracije za build i debug klijenta i servera.
+- [ModForge.Client](ModForge.Client/README.md): client, rendering, physics and UI.
+- [ModForge.Server](ModForge.Server/README.md): server, worlds and persistence.
+- [ModForge.Core](ModForge.Core/README.md): shared protocols and configuration.
+- [BaseMod](BaseMod/README.md): client and server plugins, textures and generators.
+- [tests](tests/README.md): integration tests and focused .NET probes.
+- `.vscode`: build and debug configurations.
 
-## Zahtjevi
+## Requirements
 
-- .NET 10 SDK za build i pokretanje iz izvornog koda.
-- Za klijenta: grafička sesija i podrška za DesktopGL/OpenGL, SDL2 i OpenAL.
-- Font **Orbitron** dostupan MonoGame content builderu. Definiran je u
-  `ModForge.Client/Content/Orbitron.spritefont`, ali datoteka fonta nije dio
-  repozitorija. Bez fonta build klijenta može završiti greškom.
-- Python 3 za integracijski test.
+- .NET 10 SDK.
+- A graphical session with DesktopGL/OpenGL, SDL2 and OpenAL for the client.
+- The **Orbitron** font, installed where the MonoGame content builder can find
+  it. The font definition is in `ModForge.Client/Content/Orbitron.spritefont`,
+  but the font itself is not included.
+- Python 3 to run the integration tests.
 
-Na Arch Linuxu SDK i uobičajene grafičke ovisnosti mogu se instalirati s:
+On Arch Linux:
 
 ```bash
 sudo pacman -S dotnet-sdk sdl2 openal mesa
 ```
 
-Provjeri verziju s `dotnet --list-sdks`. Instaliraj Orbitron zasebno u
-korisnički ili sistemski direktorij fontova i osvježi cache pomoću `fc-cache -f`.
-`fc-match Orbitron` može pomoći pri provjeri, ali build je konačna provjera da
-ga MonoGame može pronaći. Prvi build također vraća NuGet pakete i MonoGame
-content alate iz `ModForge.Client/.config/dotnet-tools.json`.
+Check the SDK with `dotnet --list-sdks`. Install Orbitron separately and refresh
+the font cache with `fc-cache -f`; `fc-match Orbitron` can help check its
+availability. The first client build also restores NuGet packages and the
+MonoGame content tools listed in `ModForge.Client/.config/dotnet-tools.json`.
 
-## Pokretanje
+## Running
 
-Iz korijena repozitorija pokreni server u prvom terminalu:
+Start a standalone server from the repository root:
 
 ```bash
 cd ModForge.Server
 dotnet run
 ```
 
-Odaberi postojeći save ili `N`, unesi naziv novog savea i odaberi jedan od
-ponuđenih generatora (`BaseWorldGen`, `FlatWorldGen` ili `SingleBlockGen`). Novi server prema
-zadanim postavkama sluša TCP port **7777** na svim mrežnim sučeljima. Konfiguracija
-`settings.json` nalazi se u trenutačnom radnom direktoriju servera:
+Choose an existing save or create one and select `BaseWorldGen`, `FlatWorldGen`
+or `SingleBlockGen`. The server listens on TCP port **7777** on all interfaces
+by default. Its working directory contains `settings.json`, created on first
+run; set `Port` before starting the server. Use `/quit` to stop it. Other
+non-command console lines are broadcast as chat.
 
-```json
-{
-  "Port": 7777
-}
-```
-
-Datoteka se stvara pri prvom pokretanju ako ne postoji. Ako je već imaš, provjeri
-da `Port` nije `0` i da odgovara portu klijenta. Promjenu porta napravi prije
-pokretanja servera. U konzoli servera `/quit` zaustavlja server; ostali neprazni
-redci šalju se povezanim klijentima kao poruke.
-
-U drugom terminalu pokreni klijent:
+In another terminal:
 
 ```bash
 cd ModForge.Client
 dotnet run
 ```
 
-Unesi ime u glavnom izborniku. Za **Multiplayer** zatim unesi IP adresu servera
-i port te klikni **Connect**. Za lokalni server zadane vrijednosti su `127.0.0.1`
-i `7777`. Ime se koristi i u singleplayeru te se sprema u postavke.
-**Mods** prikazuje trenutačno učitane klijentske modove; izbornik ne instalira
-niti uklanja modove.
-Za **Singleplayer** nije potrebno ručno pokrenuti server: odaberi postojeći
-svijet ili napravi novi, a klijent će pokrenuti lokalni server. Iz pauze odaberi
-**Exit world** za spremanje i povratak na popis svjetova. Build klijenta također
-gradi lokalni server. U razvojnom projektu svjetovi se nalaze u
-`ModForge.Server/Saves`, a u objavljenoj verziji unutar korisničkog
-konfiguracijskog direktorija u `ModForge/Saves`.
-Pokretanje iz drugih radnih direktorija mijenja lokaciju relativnih direktorija
-`Saves`, `Mods` i datoteke `settings.json`.
+Enter a name and select **Multiplayer** to connect; the local defaults are
+`127.0.0.1` and `7777`. For **Singleplayer**, select or create a world and the
+client starts a local server automatically. **Exit world** saves and returns to
+the world list. A loading screen waits for the 27 chunks nearest the player's
+saved position; the remaining chunks stream in during play. Building the
+client also builds the local server.
 
-Ovo je razvojni prototip: nema autentikacije ni enkripcije i provjere kretanja
-nisu potpuna zaštita od varanja. Koristi ga samo na pouzdanoj mreži, ne izlaži
-ga javnom internetu.
+Development saves are in `ModForge.Server/Saves`; published singleplayer saves
+are in the user configuration directory under `ModForge/Saves`. Running from a
+different working directory changes the relative `Saves`, `Mods`, and
+`settings.json` paths.
 
-## Što radi
+This prototype has no authentication or encryption, and movement validation
+does not prevent all cheating. Use it only on a trusted network; do not expose
+it to the public internet. Names and operator privileges are not protected by
+passwords.
 
-- Klijent ima multiplayer izbornik, prikaz svijeta, blokovske modele drugih
-  igrača i HUD sa zdravljem, nišanom i hotbarom.
-- WASD pomiče igrača, lijevi Shift služi za trčanje, miš mijenja smjer pogleda,
-  Space služi za skok, a lijevi klik napada igrača pod nišanom. Brojke 1–0 i
-  kotačić odabiru slot hotbara. Prazna ruka, mač i luk prikazuju se u prvom licu.
-  Desni klik praznom rukom liječi igrača pod nišanom za 4 healtha, do maksimuma.
-  Implementirane su gravitacija i osnovni sudari s blokovima. Neki dodatni
-  unosi definirani su u `InputManager`, ali još nemaju potpunu funkcionalnost.
-- Escape otvara izbornik u igri. Postavke su dostupne i u glavnom izborniku:
-  moguće je promijeniti osjetljivost miša i tipke za kretanje, skok, trčanje i
-  napad. Odabir već zauzete tipke zamjenjuje postojeću dodjelu; Escape otkazuje
-  promjenu. Postavke se spremaju u `ModForge/client-settings.json` unutar
-  korisničkog konfiguracijskog direktorija (`~/.config` na Linuxu, odnosno
-  `$XDG_CONFIG_HOME` ako je postavljen). Izbornik zaustavlja lokalno upravljanje,
-  ali multiplayer svijet, fizika i mrežna komunikacija nastavljaju raditi.
-- Enter otvara chat; Enter šalje poruku, a Escape otkazuje unos. Serverova
-  konzola šalje običan tekst svim igračima. Operator može u chatu koristiti
-  `/help`, `/time get` i `/time set <vrijednost>`. Vrijednost je broj minuta od
-  ponoći (`0` do `1439`) ili `day`, `noon`, `night`, `midnight`: primjerice,
-  `/time set 0` je ponoć, a `/time set 720` podne. Iste naredbe
-  dostupne su u serverovoj konzoli; `/op <ime>` ondje dodjeljuje operatora.
-  Operatori se spremaju u `operators.json` pojedinog svijeta; lokalni
-  singleplayer igrač automatski je operator.
-- Server po potrebi stvara chunkove veličine 16 i sprema ih sa svojim blokovima
-  u `Saves/<naziv>/data.db`. Odabrani generator zapisan je u `.worldgen`
-  datoteci uz bazu.
-- Server upravlja ciklusom dana i noći koji traje 24 stvarne minute: svaka
-  stvarna sekunda odgovara jednoj minuti u igri. Vrijeme se sinkronizira svim
-  igračima i sprema po svijetu. Nebo, sunce, mjesec i osvjetljenje
-  mijenjaju se s vremenom; vrijeme ne prolazi dok je server ugašen.
-- Vrijeme može biti vedro ili kišovito. Operator u chatu ili konzoli koristi
-  `/weather get`, `/weather set rain` i `/weather set clear`. Odabrano vrijeme
-  sprema se uz svijet i ostaje dok se ne promijeni; kiša zasad prolazi kroz
-  skloništa.
-- Base mod dodaje alat za pregled blokova, sat, signal za slanje pozicije, mač,
-  luk i strijele. Lijevi klik mačem nanosi 7 štete, praznom rukom 4, a lukom 6.
-  Luk troši jednu strijelu po hicu i ima doseg 25 blokova; pogodak se provjerava
-  trenutačno na serveru, dok je let strijele vizualni prikaz. Novi igrači dobivaju
-  opremu pri stvaranju inventara; u postojećem svijetu operator je može dodati
-  naredbama `/give base:sword`, `/give base:bow` i `/give base:arrow 20`.
-- Blok u hotbaru postavlja se desnim klikom na postojeći blok; držanje lijevog
-  klika postupno ga lomi. Zdravlje bloka i promjene svijeta sprema server, a
-  slomljeni registrirani blok dodaje se u inventar ako ima mjesta. Novi igrači
-  dobivaju 20 blokova zemlje.
-- Odabrani item vidi se u ruci drugih igrača, a pogođeni igrač nakratko pocrveni.
-  Udaljenost prikaza iz postavki vrijedi i za igrače i ovce. Operator može
-  koristiti `/summon sheep` ili `/summon sheep 1 2 3` te teleportirati aktivnog
-  igrača naredbom `/tp <ime> 1,2,3`.
-  Odaberi ih brojkama ili kotačićem i upotrijebi desnim klikom. Tab otvara
-  inventar od 30 slotova i sedam mjesta za opremu (kaciga, oklop, noge,
-  čizme, ogrlica i dva prstena). Klikni item pa odredište ili ga povuci;
-  zauzeti slotovi se zamjenjuju. Server dopušta samo odgovarajuću registriranu
-  opremu, jedan item po mjestu, i čuva sadržaj. Obični stack ima najviše 9999
-  itema, a alati s trajnošću i oprema po jedan. Operator može dodati item naredbom
-  `/give base:clock 2` sebi ili `/give <ime igrača> <item-id> [broj]` drugome.
-- Nakon prijave server šalje spremljenu poziciju i pogled; novi igrač započinje
-  na `(0, 1, 0)`. Klijent provjerava promjene svakih 0,1 sekundu i šalje novi
-  transform kada se pozicija, pitch ili yaw promijene. Server provjerava duljinu
-  i vrijednosti paketa, ograničenja brzine i visine skoka te putanju prema
-  blokovima u spremljenom ili generiranom svijetu. Nevaljano kretanje ispravlja
-  na posljednju prihvaćenu poziciju; klijent potvrđuje ispravak prije nastavka.
-  Klijent i dalje lokalno predviđa kretanje radi odzivnosti.
-- Klijent učitava chunkove oko trenutačne pozicije i uklanja udaljene chunkove.
-  Fizika i kretanje čekaju dok se chunk u kojem je igrač ne učita, uključujući
-  potvrdu praznih chunkova.
-  Vidljivost drugih igrača prati isti raspon: jedan chunk u svakom smjeru, po
-  sve tri osi. Server šalje stanje i promjene vidljivih igrača te uklanjanje
-  kada napuste raspon ili umru. Nakon odjave živi igrač ostaje na spremljenoj
-  poziciji kao uspravan uspavani lik. Pogledaj ga iz najviše pet blokova i
-  pritisni F za pregled njegova inventara; pregled je samo za čitanje, a server
-  provjerava pogled i prepreke. Povratkom igrača uspavani lik nestaje.
-  Pozicije aktivnih igrača se na klijentu interpoliraju;
-  modeli imaju tijelo, glavu, udove i jednostavnu animaciju kretanja.
-- Svaki igrač započinje s 20 healtha. Udarci i liječenje imaju doseg do 5 blokova
-  i razmak od 0,5 sekundi između radnji. Server provjerava da pogled
-  pogađa cilj i da ga ne zaklanja blok. Pad nanosi jedan bod štete za svaki
-  cijeli blok iznad 3 bloka. Kod 0 healtha prikazuje se zaslon smrti s gumbom
-  **Respawn**; igrač se vraća na `(0, 1, 0)` s punim healthom. Health se sprema
-  u save; pri ponovnoj prijavi mrtvi igrač automatski oživljava na početnoj
-  poziciji. Postojeće baze dobivaju stupac za health sa zadanom vrijednošću 20.
-- Klijent i server učitavaju DLL datoteke iz `Mods` direktorija pri pokretanju.
-  Base mod, instalacija i teksture opisani su u [Base uputama](BaseMod/README.md).
-  Potpuni API za modove još nije implementiran.
+## Gameplay
 
-Ograničenja: istodobne prijave s istim korisničkim imenom odbijaju se, ali imena
-nisu zaštićena lozinkom. Operator je vezan uz ime, a ne autentificirani račun,
-pa drugi korisnik može preuzeti ovlasti prijavom pod tim imenom kada je slobodno.
-Koristi operatore samo na pouzdanoj mreži. Mods gumb, izrada itema,
-te uređivanje tuđeg inventara još nisu implementirani. Server ne simulira gravitaciju autoritativno:
-klijent i dalje šalje pozicije, pa provjere ne sprečavaju sve oblike varanja,
-poput zadržavanja u zraku. Mrežna tolerancija ne može jamčiti odsutnost korekcija
-na svim vezama.
+- Move with WASD, sprint with left Shift, jump with Space and look with the
+  mouse. Number keys 1–0 or the mouse wheel select a hotbar slot.
+- Left-click attacks or mines. Right-click places a selected block or uses an
+  item; an empty hand heals a nearby player. Gravity and block collisions are
+  simulated locally and movement is validated by the server.
+- Tab opens the inventory with 30 storage slots and seven equipment slots.
+  Click or drag items to move or swap them. Only matching registered equipment
+  fits equipment slots. Ordinary stacks hold up to 9999 items; durable items
+  and equipment occupy one slot each.
+- The **Crafting** tab lists recipes for which the storage inventory has the
+  ingredients and output space. Click **Craft** and wait for its timer. The server verifies
+  ingredients and output space again on completion and updates the inventory
+  atomically. A disconnect cancels an unfinished craft without consuming items;
+  changing the inventory can also make a pending craft fail.
+- Escape opens the in-game menu. Settings include key bindings, mouse
+  sensitivity, render distance, VSync and sun shadows. Settings are persisted under
+  `ModForge/client-settings.json` in the user configuration directory.
+  Render distance applies equally in all three chunk dimensions; high values
+  can substantially increase loading time, memory use and world storage.
+- Enter opens chat. Operators can use `/help`, `/give`, `/time get`,
+  `/time set`, `/weather get`, `/weather set`, `/summon sheep` and `/tp`.
+  The server console can grant operator status with `/op <name>`. Singleplayer
+  grants it automatically.
+- A living player remains as a sleeping body on disconnect. Look at one within
+  five blocks and press F to inspect its inventory read-only.
+- Players begin with 20 health. Damage, healing, fall damage, death and respawn
+  are server-controlled and health is saved with the world.
 
-## Statovi
+BaseMod's world generator creates plains, forests, deserts and mountains with
+different terrain and vegetation. Low-lying areas fill with water, which flows
+when the surrounding terrain changes. Existing saved chunks are not
+regenerated, so terrain at the edge of an older save may have abrupt transitions.
+Exposed water surfaces sit slightly below the block top. Base water is tinted by
+the BaseWorldGen biome at its coordinates. The current
+generator has plains, forests, deserts and mountains, not swamp or ocean biomes.
+At night, stars rotate with the synchronized world time.
+Terrain uses local ambient occlusion and dynamic sun shadows. The shadow map
+covers an 80-block radius in light space around the camera, includes batched opaque and cutout
+blocks, filters shadow edges to reduce shimmer, and can be disabled in Video settings. Water and non-batched objects
+do not cast shadows. The DesktopGL shader is checked in as
+`ModForge.Client/Rendering/SunShadows.mgfxo`; regenerate it from
+`SunShadows.fx` with the MonoGame effect compiler when changing the shader
+(the compiler requires Wine on Linux).
 
-`ModForge.Core.StatCollection` je zajednički spremnik imenovanih, tipiziranih
-statova. `Add<T>(name, value)` dodaje stat, a `Get<T>(name).Value` ga čita ili
-mijenja. `StatChanged` se aktivira kada se vrijednost zaista promijeni; pogrešan
-naziv ili tip prijavljuje grešku. Svaki klijentski `GameObject` ima kolekciju
-`Stats`, a server koristi istu kolekciju za stanje povezanog igrača.
+BaseMod supplies blocks, trees, a survey tool, clock, position signal, sword,
+shovel, axe, bow and arrows. Shovels are effective on loose blocks and axes on
+wood; tools wear out with use. Bow hits are validated immediately by the server;
+the visible flying arrow is a visual effect. The Base recipes produce planks,
+swords, shovels, axes, bows and arrows using logs, planks, sticks and stone.
 
-Igrač ima `Health` i `MaxHealth` kao `int` statove. Server upravlja štetom i
-šalje zdravlje vlasniku, a HUD prikazuje primljene vrijednosti. Isti se mehanizam
-može koristiti za druge objekte. Trajnost alata čuva se zasebno u inventaru;
-server troši alat pri rudarenju, a klijent prikazuje preostalu trajnost.
+The server stores generated 16-block chunks and block health in each world's
+`data.db`. It manages a 24-minute day/night cycle and persistent clear or rainy
+weather. Time does not advance while the server is stopped. Rain currently
+passes through shelters.
 
-## Vremenski Modovi
+## Mods and recipes
 
-Serverski mod definira vrstu vremena kao klasu izvedenu iz `WeatherType`, s
-javnim konstruktorom bez parametara i jedinstvenim ID-jem:
+Client and server load DLLs from `Mods` and its immediate subdirectories at
+startup. The **Mods** menu enables or disables discovered client mods; it does
+not install or delete them. Disabled IDs are stored in
+`Mods/.modforge-disabled.json`. Client and server share that state only if they
+load the same directory. Restart a running game or server to apply changes.
+Plugins are trusted code. There is no mod negotiation; install matching mods on
+the client and server.
+
+BaseMod builds into the corresponding `Mods/Base` directories. Texture
+placement, item definitions and other modding details are documented in
+[BaseMod](BaseMod/README.md). Mods can supply client items, blocks, entities and
+weather, and server-side blocks, generators, entities, weather and recipes.
+
+Define a server recipe by deriving from `Recipe` with a public parameterless
+constructor. The server discovers it via reflection and sends the catalog to
+clients:
 
 ```csharp
+using ModForge.Core.Network;
 using ModForge.Server;
 
-public sealed class Storm : WeatherType
+public sealed class MyRecipe : Recipe
 {
-  public override string Id => "example:storm";
+    public override string Id => "example:tool";
+    public override string OutputItemId => "example:tool";
+    public override int OutputCount => 1;
+    public override int DurationMs => 2000;
+    public override RecipeIngredient[] Ingredients => [new("base:planks", 2)];
 }
 ```
 
-Klijentski mod definira vizualni efekt s istim ID-jem. Učitavač ga pronalazi
-refleksijom, bez ručne registracije:
+IDs are case-sensitive and recipe IDs must be unique. Durations are 1–600000 ms,
+and recipes require 1–32 distinct ingredients. Ingredients are consumed from
+storage, not equipment; items with durability are not ingredients. The client
+mod must also provide the output item if it needs its name or model displayed.
+Durable and equipment outputs require matching server registrations.
 
-```csharp
-using ModForge.Client.Rendering;
-using ModForge.Client;
-using Microsoft.Xna.Framework;
-using Microsoft.Xna.Framework.Graphics;
+### Weather mods
 
-[WeatherEffect("example:storm")]
-public sealed class StormEffect : IWeatherEffect
-{
-  private readonly RainWeatherEffect rain;
-  public StormEffect(GraphicsDevice device) => rain = new RainWeatherEffect(device);
-  public void Update(GameTime time, Camera camera) => rain.Update(time, camera);
-  public void Draw(Camera camera) => rain.Draw(camera);
-  public void Dispose() => rain.Dispose();
-}
-```
+Define a server `WeatherType` with a unique ID and a public parameterless
+constructor. A client `IWeatherEffect` marked with the same
+`[WeatherEffect("mod:id")]` is discovered by reflection. Effects implement
+`Update`, `Draw` and `Dispose`; they can accept a `GraphicsDevice` constructor.
+The server will not open a saved world whose weather type is unavailable.
 
-Za vlastiti efekt implementiraj `IWeatherEffect` (`Update`, `Draw`, `Dispose`).
-Klijentski i serverski DLL treba staviti u odgovarajuće `Mods` direktorije.
-Izbornik Mods uključuje i isključuje modove po poddirektoriju (DLL datoteke
-izravno u `Mods` zasebni su modovi). Stanje isključenih modova sprema se u
-`Mods/.modforge-disabled.json`; klijent i server koriste isto stanje samo kada
-učitavaju isti direktorij. Ugrađeni i radni `Mods` direktoriji mogu biti različiti.
-Promjene vrijede za buduće igre i pokretanja servera. Već pokrenutu igru ili
-server treba ponovno pokrenuti: učitani assemblyji ne uklanjaju se iz procesa.
-Server sprema ID i šalje ga klijentima; klijent bez odgovarajućeg efekta ga ne
-prikazuje, a server ne otvara spremljeni svijet kojem nedostaje vremenski mod.
-Upute za dodavanje itema nalaze se u [Base uputama](BaseMod/README.md).
+## Stats and networking
 
-## Mrežni protokol
+`ModForge.Core.StatCollection` stores named, typed stats. `Add<T>` registers a
+stat, `Get<T>(name).Value` accesses it, and `StatChanged` fires on changes.
+Players use integer `Health` and `MaxHealth`; tool durability is stored
+separately in inventory slots.
 
-TCP poruke imaju zaglavlje od 1 bajta za kod i 2 bajta za duljinu podataka
-(`ushort`), nakon čega slijedi sadržaj. Maksimalna duljina sadržaja je 65535
-bajtova. Na uobičajenim little-endian platformama duljine i numerička polja
-zapisuju se little-endian; oba kraja trenutačno moraju koristiti isti format.
+TCP messages have a one-byte code, a two-byte little-endian payload length and
+up to 65535 payload bytes. Client and server should be updated together. The
+main packet codes are:
 
-| Smjer | Kod | Sadržaj |
+| Direction | Codes | Contents |
 | --- | --- | --- |
-| Klijent → server | 0 | Korisničko ime kao UTF-8 bajtovi |
-| Klijent → server | 1 | `ChunkRequestData`: tri `int32` apsolutne koordinate chunka |
-| Klijent → server | 2 | `PlayerTransformData`: pet 32-bitnih floatova: X, Y, Z, pitch, yaw |
-| Klijent → server | 3 | `PlayerIdData`: ID napadnutog igrača |
-| Klijent → server | 4 | Prazan paket: igrač je sletio |
-| Klijent → server | 5 | Prazan paket: zahtjev za respawn |
-| Klijent → server | 6 | `PlayerIdData`: potvrda ID-a korekcije kretanja |
-| Klijent → server | 8 | Chat poruka ili naredba kao UTF-8 bajtovi, najviše 512 bajtova |
-| Klijent → server | 10 | Zamjena dvaju slotova vlastitog inventara |
-| Klijent → server | 11 | ID uspavanog igrača za pregled inventara |
-| Klijent → server | 14 | Borbena radnja, odabrani slot i ID cilja |
-| Server → klijent | 0 | Tekstualna poruka kao UTF-8 bajtovi |
-| Server → klijent | 1 | `ChunkData`: vrste blokova, koordinate, veličina i blokovi |
-| Server → klijent | 2 | `PlayerStateData`: ID veze, korisničko ime i transformacija vidljivog igrača |
-| Server → klijent | 3 | `PlayerIdData`: ukloni igrača iz prikaza |
-| Server → klijent | 4 | `PlayerHealthData`: trenutačni i maksimalni health vlasnika |
-| Server → klijent | 5 | `PlayerTransformData`: početna pozicija ili pozicija nakon respawna |
-| Server → klijent | 6 | `MovementCorrectionData`: ID korekcije i prihvaćena transformacija |
-| Server → klijent | 7 | `WorldTimeData`: normalizirano vrijeme i trajanje dana u sekundama |
-| Server → klijent | 9 | `WeatherData`: ID trenutačne vrste vremena |
-| Server → klijent | 10 | `InventoryState`: vlasnik, način pristupa i sadržaj slotova |
-| Server → klijent | 12 | `SleepingPlayerData`: ID, ime i položaj uspavanog igrača |
-| Server → klijent | 13 | `SleepingPlayerIdData`: uklanjanje uspavanog igrača iz prikaza |
-| Server → klijent | 14 | `ArrowShotData`: potvrđeni hitac za prikaz strijele |
+| Client → server | 0–6 | Login, chunks, transform, attack, land, respawn, correction acknowledgement |
+| Client → server | 8, 10–11 | Chat, inventory operation, inspect sleeper |
+| Client → server | 14–16 | Combat, render distance, selected hotbar slot |
+| Client → server | 18, 22–23 | Block interaction, chunk unload, JSON recipe ID request |
+| Client → server | 25–26 | Predicted block interaction and arrow shot |
+| Server → client | 0–7 | Chat, chunk, player state/removal, health, spawn, correction, time |
+| Server → client | 9–14 | Weather, inventory, sleeper state/removal, arrow event |
+| Server → client | 17 | Player hit feedback |
+| Server → client | 19–21 | Block update, entity state/removal |
+| Server → client | 23–24 | JSON recipe catalog and crafting status |
+| Server → client | 25–26 | Predicted interaction confirmation or rejection |
 
-Inventarski protokol koristi isti zapis i operaciju zamjene: slotovi 0–29 su
-spremište, a 30–36 oprema. Stariji klijenti ne mogu čitati stanje s opremom;
-klijent i server trebaju odgovarajuću verziju. Server modovi registriraju
-opremu implementacijom `ModEquipmentItem` s ID-om i `EquipmentKind`. Base mod
-zasad ne dodaje predmete opreme niti statistike za njih.
+Client movement is predicted locally; the server validates speed, jump height
+and paths against world blocks. A rejected movement is corrected to the last
+accepted position. Network delay and unloaded or changing chunks can still
+cause corrections.
+Block predictions are reconciled with the server's confirmed state. A successful
+break includes newly exposed adjacent blocks in the same response; concealed
+blocks are not sent in advance.
 
-Pitch i yaw izraženi su u radijanima. Zahtjevi za chunkove obrađuju se relativno
-prema serverovoj poziciji igrača i trenutačni je raspon jedan chunk u svakom
-smjeru. Numerička polja `NetworkData` pišu se redoslijedom deklaracije; stringovi
-imaju `int32` duljinu u bajtovima i UTF-8 sadržaj, a polja imaju `int32` broj
-elemenata. Protokol nije kompatibilan sa starim klijentom/serverom koji je
-koristio bajtne koordinate chunkova ili nije podržavao početno stanje i korekcije:
-oba programa treba nadograditi zajedno.
-
-## Provjera
+## Verification
 
 ```bash
 dotnet build ModForge.Server/ModForge.Server.csproj
@@ -301,7 +221,5 @@ dotnet build ModForge.Client/ModForge.Client.csproj
 python -m unittest discover -s tests -v
 ```
 
-Testovi pokreću buildani Debug server u privremenom direktoriju, povezuju TCP
-klijente i provjeravaju migraciju, spremanje healtha, vidljivost, napade,
-sudare, kretanje, pad, respawn i odspajanje. Server izravno koristi noviju verziju izvorne SQLite biblioteke kako
-bi izbjegao ranjivu verziju koju EF Core inače povlači tranzitivno.
+See [tests/README.md](tests/README.md) for targeted client probes and their
+graphics requirements.

@@ -55,6 +55,11 @@ public class Player(GameScene scene) : Entity(scene)
     public override void Update(GameTime gameTime)
     {
         if (!ReferenceEquals(Game.Scene, scene) || !scene.HasInitialState || IsDead) return;
+        if (scene.IsLoading)
+        {
+            scene.Camera.Position = Position + new Vector3(0, 1.8f, 0);
+            return;
+        }
         float delta = (float)gameTime.ElapsedGameTime.TotalSeconds;
 
         // Movement
@@ -64,7 +69,9 @@ public class Player(GameScene scene) : Entity(scene)
             if (!scene.IsPaused)
             {
                 Vector3 horizontal = Movement.GetHorizontalMovement(delta, scene.Camera.Rotation);
+                Vector3 beforeMovement = Position;
                 Physics.MoveHorizontal(horizontal);
+                if (Position != beforeMovement) NetworkSync.EnsurePath(beforeMovement);
             }
             Physics.Update(delta);
         }
@@ -89,7 +96,7 @@ public class Player(GameScene scene) : Entity(scene)
         NetworkSync.Update(delta);
         if (worldReady && Physics.JustLanded)
         {
-            PlayerNetworkSync.SendTransform(Position, scene.Camera.Rotation);
+            NetworkSync.SendTransform(Position, scene.Camera.Rotation);
             Client.TrySend(new(4, []));
         }
 
@@ -102,7 +109,9 @@ public class Player(GameScene scene) : Entity(scene)
 
             float closest = MaxBlockSelectDistance;
 
-            foreach (var chunk in scene.OfType<Chunk>())
+            var end = ray.Position + ray.Direction * closest;
+            var bounds = new BoundingBox(Vector3.Min(ray.Position, end), Vector3.Max(ray.Position, end));
+            foreach (var chunk in scene.ChunksIntersecting(bounds))
             {
                 if (chunk.Octree.Raycast(ray, closest, out var block, out float distance))
                 {

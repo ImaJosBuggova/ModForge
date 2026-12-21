@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
@@ -25,6 +26,12 @@ public sealed class InventoryController : GUIElement
     private bool suppressInput;
     private readonly Item[] slotItems = new Item[InventoryProtocol.SlotCount];
     private readonly Texture2D[] slotIcons = new Texture2D[InventoryProtocol.SlotCount];
+    private TabControl tabs;
+    private RecipeDefinition[] recipes = [];
+    private int firstRecipe;
+    private bool awaitingCraft;
+    private double craftingRemaining;
+    private string craftingMessage;
 
     public bool IsOpen { get; private set; }
     public bool BlocksGameplay => IsOpen || suppressInput;
@@ -42,12 +49,37 @@ public sealed class InventoryController : GUIElement
     {
         batch = new SpriteBatch(GraphicsDevice);
         font = Game.Content.Load<SpriteFont>("Orbitron");
+        tabs = new TabControl(this) { BorderColor = new Color(31, 35, 40), BorderThickness = 1, BorderRadius = 4 };
+        tabs.AddTab("Inventory");
+        tabs.AddTab("Crafting");
         previousKeyboard = Keyboard.GetState();
         previousMouse = Mouse.GetState();
     }
 
     public bool Process(NetworkPacket packet)
     {
+        if (packet.Code == CraftingProtocol.CatalogCode)
+        {
+            if (CraftingProtocol.TryDeserialize<RecipeDefinition[]>(packet.Data, out var catalog) &&
+                catalog.All(CraftingProtocol.IsValid) &&
+                catalog.Select(recipe => recipe.Id).Distinct(StringComparer.Ordinal).Count() == catalog.Length)
+                recipes = catalog;
+            else
+                Console.WriteLine("Invalid crafting recipe catalog received.");
+            return true;
+        }
+        if (packet.Code == CraftingProtocol.StatusCode)
+        {
+            if (CraftingProtocol.TryDeserialize<CraftingStatus>(packet.Data, out var status) &&
+                status.Message != null && status.DurationMs >= 0 && status.DurationMs <= CraftingProtocol.MaxDurationMs)
+            {
+                craftingMessage = status.Message;
+                craftingRemaining = status.DurationMs / 1000.0;
+                awaitingCraft = status.DurationMs > 0;
+            }
+            else Console.WriteLine("Invalid crafting status received.");
+            return true;
+        }
         if (packet.Code != InventoryProtocol.StateCode) return false;
         if (!InventoryProtocol.TryDeserialize(packet.Data, out var state)) return true;
         if (!state.ReadOnly)
@@ -85,11 +117,18 @@ public sealed class InventoryController : GUIElement
     public override void Update(GameTime gameTime)
     {
         suppressInput = false;
+        craftingRemaining = Math.Max(0, craftingRemaining - gameTime.ElapsedGameTime.TotalSeconds);
         HandleInput(Keyboard.GetState(), Mouse.GetState(), Game.IsActive);
     }
 
     internal void HandleInput(KeyboardState keyboard, MouseState mouse, bool active)
     {
+        if (scene.IsLoading)
+        {
+            previousKeyboard = keyboard;
+            previousMouse = mouse;
+            return;
+        }
         if (active)
         {
             bool tab = keyboard.IsKeyDown(Keys.Tab) && previousKeyboard.IsKeyUp(Keys.Tab);
@@ -100,6 +139,38 @@ public sealed class InventoryController : GUIElement
             else if (!IsOpen && scene.HasInitialState && !scene.Player.IsDead && !scene.IsMenuOpen && scene.Chat?.BlocksGameplay != true)
             {
                 if (tab && own != null) Open(own);
+            }
+            else if (IsOpen && !viewed.ReadOnly && pressed && TabsBounds.Contains(mouse.Position))
+            {
+                tabs.Bounds = TabsBounds;
+                if (tabs.HandleInput(mouse.Position, true))
+                {
+                    selected = null;
+                    selectedItem = null;
+                    pressedSlot = null;
+                }
+            }
+            else if (IsOpen && !viewed.ReadOnly && tabs.SelectedIndex == 1)
+            {
+                var available = AvailableRecipes();
+                int visible = VisibleRecipes;
+                if (CraftListBounds.Contains(mouse.Position))
+                {
+                    int delta = mouse.ScrollWheelValue - previousMouse.ScrollWheelValue;
+                    if (delta != 0)
+                        firstRecipe = Math.Clamp(firstRecipe - Math.Sign(delta), 0, Math.Max(0, available.Length - visible));
+                    if (pressed && !awaitingCraft)
+                    {
+                        int index = firstRecipe + (mouse.Y - CraftListBounds.Y) / 48;
+                        if (index >= firstRecipe && index < available.Length && index < firstRecipe + visible &&
+                            CraftButtonBounds(index - firstRecipe).Contains(mouse.Position))
+                        {
+                            awaitingCraft = Client.TrySend(new NetworkPacket(CraftingProtocol.RequestCode,
+                                CraftingProtocol.Serialize(available[index].Id)));
+                            craftingMessage = awaitingCraft ? "Requesting craft..." : "Could not send crafting request.";
+                        }
+                    }
+                }
             }
             else if (IsOpen && pressed && viewed?.ReadOnly == false && !pendingSwap)
             {
@@ -151,6 +222,8 @@ public sealed class InventoryController : GUIElement
         pressedSlot = null;
         pendingInspect = null;
         IsOpen = true;
+        tabs.Select(0);
+        firstRecipe = 0;
         Game.IsMouseVisible = true;
         Game.LockMouse = false;
     }
@@ -178,13 +251,43 @@ public sealed class InventoryController : GUIElement
         int size = SlotSize;
         int width = 10 * (size + 4) - 4;
         int left = (GraphicsDevice.Viewport.Width - width) / 2;
-        int top = Math.Max(48, (GraphicsDevice.Viewport.Height - (4 * size + 72)) / 2);
+        int top = Math.Max(90, (GraphicsDevice.Viewport.Height - (4 * size + 72)) / 2);
         if (slot >= InventoryProtocol.StorageSlotCount)
             return new Rectangle(left + (width - (7 * (size + 4) - 4)) / 2 +
                 (slot - InventoryProtocol.StorageSlotCount) * (size + 4), top + 20, size, size);
         return new Rectangle(left + slot % 10 * (size + 4),
             top + size + 55 + slot / 10 * (size + 4), size, size);
     }
+
+    private Rectangle TabsBounds
+    {
+        get
+        {
+            var first = SlotBounds(0);
+            var equipment = SlotBounds(InventoryProtocol.StorageSlotCount);
+            return new Rectangle(first.X, Math.Max(0, equipment.Y - 94),
+                Math.Max(1, GraphicsDevice.Viewport.Width - 2 * first.X), 28);
+        }
+    }
+
+    private Rectangle CraftListBounds
+    {
+        get
+        {
+            var tabsBounds = TabsBounds;
+            int y = tabsBounds.Bottom + 36;
+            return new Rectangle(tabsBounds.X, y, tabsBounds.Width,
+                Math.Max(0, GraphicsDevice.Viewport.Height - y - 50));
+        }
+    }
+
+    private int VisibleRecipes => Math.Max(0, CraftListBounds.Height / 48);
+    private Rectangle CraftButtonBounds(int row) => new(CraftListBounds.Right - Math.Min(100, CraftListBounds.Width / 3),
+        CraftListBounds.Y + row * 48 + 4, Math.Min(96, CraftListBounds.Width / 3), 36);
+
+    private RecipeDefinition[] AvailableRecipes() => own == null ? [] :
+        recipes.Where(recipe => CraftingProtocol.HasIngredients(recipe, own.Slots) &&
+            CraftingProtocol.HasOutputSpace(recipe, own.Slots)).ToArray();
 
     private int SlotAt(Point point)
     {
@@ -196,6 +299,11 @@ public sealed class InventoryController : GUIElement
     public override void Draw(GameTime gameTime)
     {
         if (!IsOpen || viewed == null) return;
+        if (!viewed.ReadOnly && tabs.SelectedIndex == 1)
+        {
+            DrawCrafting();
+            return;
+        }
         Array.Clear(slotItems);
         Array.Clear(slotIcons);
         for (int slot = 0; slot < viewed.Slots.Length; slot++)
@@ -209,6 +317,11 @@ public sealed class InventoryController : GUIElement
         var texture = Utils.BlankTexture(GraphicsDevice);
         batch.Begin();
         batch.Draw(texture, GraphicsDevice.Viewport.Bounds, Color.Black * 0.78f);
+        if (!viewed.ReadOnly)
+        {
+            tabs.Bounds = TabsBounds;
+            tabs.Draw(batch, font, texture, Mouse.GetState().Position);
+        }
         var first = SlotBounds(0);
         var equipment = SlotBounds(InventoryProtocol.StorageSlotCount);
         DrawFitted(viewed.ReadOnly ? "SLEEPER INVENTORY" : "INVENTORY", new Vector2(first.X, Math.Max(4, equipment.Y - 55)),
@@ -273,6 +386,44 @@ public sealed class InventoryController : GUIElement
                 new Vector2(first.X, Math.Min(GraphicsDevice.Viewport.Height - 22, bottom + 12)),
                 Math.Max(1, GraphicsDevice.Viewport.Width - 2 * first.X), new Color(157, 199, 205));
         }
+        batch.End();
+    }
+
+    private void DrawCrafting()
+    {
+        var texture = Utils.BlankTexture(GraphicsDevice);
+        var available = AvailableRecipes();
+        firstRecipe = Math.Clamp(firstRecipe, 0, Math.Max(0, available.Length - VisibleRecipes));
+        batch.Begin();
+        batch.Draw(texture, GraphicsDevice.Viewport.Bounds, Color.Black * 0.78f);
+        tabs.Bounds = TabsBounds;
+        tabs.Draw(batch, font, texture, Mouse.GetState().Position);
+        var list = CraftListBounds;
+        if (available.Length == 0)
+            DrawFitted("No recipes available with your ingredients.", new Vector2(list.X, list.Y), list.Width, Color.LightGray);
+        for (int row = 0; row < VisibleRecipes && firstRecipe + row < available.Length; row++)
+        {
+            var recipe = available[firstRecipe + row];
+            var bounds = new Rectangle(list.X, list.Y + row * 48, list.Width, 44);
+            BackgroundColor = new Color(28, 38, 48);
+            BorderColor = new Color(90, 133, 145);
+            BorderThickness = 1;
+            DrawBackground(batch, bounds);
+            DrawBorder(batch, bounds);
+            string name = ModLoader.TryGetItem(recipe.OutputItemId, out var item) ? item.Name : recipe.OutputItemId;
+            string ingredients = string.Join(", ", recipe.Ingredients.Select(entry => $"{entry.Count} {entry.ItemId}"));
+            int textWidth = Math.Max(1, bounds.Width - CraftButtonBounds(row).Width - 14);
+            DrawFitted($"{name} x{recipe.OutputCount} ({recipe.DurationMs / 1000f:0.0}s)",
+                new Vector2(bounds.X + 5, bounds.Y + 2), textWidth, Color.White);
+            DrawFitted(ingredients, new Vector2(bounds.X + 5, bounds.Y + 23), textWidth, Color.LightGray);
+            var button = CraftButtonBounds(row);
+            BackgroundColor = awaitingCraft ? Color.DimGray : new Color(40, 100, 91);
+            DrawBackground(batch, button);
+            DrawFitted("Craft", new Vector2(button.X + 5, button.Y + 7), Math.Max(1, button.Width - 10), Color.White);
+        }
+        string message = craftingRemaining > 0 ? $"{craftingMessage} {craftingRemaining:0.0}s" : craftingMessage;
+        if (!string.IsNullOrEmpty(message))
+            DrawFitted(message, new Vector2(list.X, GraphicsDevice.Viewport.Height - 28), list.Width, Color.White);
         batch.End();
     }
 

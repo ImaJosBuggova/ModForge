@@ -1,5 +1,4 @@
 using System;
-using System.IO;
 using Microsoft.Xna.Framework;
 using ModForge.Client.Scenes;
 using ModForge.Core;
@@ -20,6 +19,21 @@ public class PlayerNetworkSync(Player player) : GameObject(player)
     bool _sentTransform;
     float _timer;
 
+    public void Reset(Vector3 position, Quaternion rotation)
+    {
+        _lastPosition = position;
+        _lastPitch = rotation.X;
+        _lastYaw = rotation.Y;
+        _sentTransform = true;
+        _timer = 0;
+    }
+
+    public void EnsurePath(Vector3 beforeMovement)
+    {
+        if (_sentTransform && !Parent.Physics.CanFollowServerPath(_lastPosition, Parent.Position))
+            SendTransform(beforeMovement, Scene.Camera.Rotation);
+    }
+
     public void Update(float delta)
     {
         _timer += delta;
@@ -34,31 +48,23 @@ public class PlayerNetworkSync(Player player) : GameObject(player)
         if (!moved)
             return;
 
-        _timer = 0f;
-        _lastPosition = Parent.Position;
-        _lastPitch = rotation.X;
-        _lastYaw = rotation.Y;
-        _sentTransform = true;
-
         SendTransform(Parent.Position, rotation);
     }
 
-    public static void SendTransform(Vector3 position, Quaternion rotation)
+    public void SendTransform(Vector3 position, Quaternion rotation)
     {
-        var stream = Client.Stream;
-        if (stream == null) return;
-        try
+        if (_sentTransform && position == _lastPosition && rotation.X == _lastPitch && rotation.Y == _lastYaw)
+            return;
+        if (Client.TrySend(new(2, new PlayerTransformData
         {
-            stream.SendPacket(new (2, new PlayerTransformData
-            {
-                PositionX = position.X,
-                PositionY = position.Y,
-                PositionZ = position.Z,
-                RotationX = rotation.X,
-                RotationY = rotation.Y
-            }.Serialize()));
+            PositionX = position.X,
+            PositionY = position.Y,
+            PositionZ = position.Z,
+            RotationX = rotation.X,
+            RotationY = rotation.Y
+        }.Serialize())))
+        {
+            Reset(position, rotation);
         }
-        catch (IOException) { }
-        catch (ObjectDisposedException) { }
     }
 }

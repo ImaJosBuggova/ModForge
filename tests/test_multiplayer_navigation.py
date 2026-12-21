@@ -74,6 +74,16 @@ sealed class ExitCheck(ModForge.Client.ModForge game, TcpListener listener) : Ga
         var tabs = (TabControl)typeof(GameMenu).GetField("settingsTabs", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(settings);
         Click(430, 100);
         if (tabs.SelectedIndex != 1) throw new Exception("Video settings tab was not selected");
+        bool before = GameSettings.Current.VSync;
+        Click(547, 278);
+        if (GameSettings.Current.VSync == before || game.IsFixedTimeStep != GameSettings.Current.VSync)
+            throw new Exception("VSync checkbox did not apply the setting");
+        Click(368, 330);
+        if (GameSettings.Current.ShadowQuality != ShadowQualityLevel.Medium)
+            throw new Exception("Shadow quality selector did not change");
+        Click(368, 390);
+        if (GameSettings.Current.TextureQuality != TextureQualityLevel.Medium)
+            throw new Exception("Texture quality selector did not change");
         GameSettings.Current.RenderDistance = 2;
         Click(535, 208);
         if (GameSettings.Current.RenderDistance != 3) throw new Exception("Render distance did not increase");
@@ -85,6 +95,10 @@ sealed class ExitCheck(ModForge.Client.ModForge game, TcpListener listener) : Ga
         if (GameSettings.Current.RenderDistance != 20) throw new Exception("Render distance exceeded maximum");
         Click(175, 589);
         if (GameSettings.Current.RenderDistance != 2) throw new Exception("Reset did not restore render distance");
+        if (!GameSettings.Current.VSync || !game.IsFixedTimeStep) throw new Exception("Reset did not restore VSync");
+        if (GameSettings.Current.ShadowQuality != ShadowQualityLevel.High ||
+            GameSettings.Current.TextureQuality != TextureQualityLevel.High)
+            throw new Exception("Reset did not restore graphics quality");
         Client.Connect("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port, "Tester");
         using var secondPeer = listener.AcceptTcpClient();
         game.Scene = new GameScene(game);

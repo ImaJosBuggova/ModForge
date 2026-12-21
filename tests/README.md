@@ -26,7 +26,9 @@ pri rudarenju i borbi. `ItemIconProbe/` provjerava 3D ikone lopate, mača i sjek
 (zahtijeva grafički prikaz).
 
 `test_inventory.py` provjerava serverovu opremu, ograničenja stackova i spremanje;
-`InventoryUIProbe/` provjerava otvaranje, klik, povlačenje i read-only inventar:
+`test_crafting.py` provjerava mod recepte, vrijeme izrade i atomske promjene
+inventara; `InventoryUIProbe/` provjerava tabove, crafting, otvaranje, klik,
+povlačenje i read-only inventar:
 
 ```bash
 SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy dotnet run --project tests/InventoryUIProbe/InventoryUIProbe.csproj -p:BuildBaseMods=false -p:BuildLocalServer=false
@@ -42,14 +44,16 @@ dotnet run --project tests/ModsMenuProbe/ModsMenuProbe.csproj -p:BuildBaseMods=f
 dotnet run --project tests/ModActivationProbe/ModActivationProbe.csproj -p:BuildBaseMods=false -p:BuildLocalServer=false
 ```
 
-`PlayerPhysicsProbe/` provjerava da se igrač ne može kretati kroz blok pri većem pomaku u jednom okviru:
+`PlayerPhysicsProbe/` provjerava sudare i slanje međupozicije pri skoku na blok:
 
 ```bash
 dotnet run --project tests/PlayerPhysicsProbe/PlayerPhysicsProbe.csproj -p:BuildBaseMods=false -p:BuildLocalServer=false
 ```
 
-`ChunkUpdateProbe/` provjerava ažuriranje oktalnog stabla i mreže chunka pri
-postavljanju, uklanjanju i zamjeni blokova (zahtijeva grafički prikaz):
+`ChunkUpdateProbe/` provjerava ažuriranje oktalnog stabla i grupiranje obnova
+mesh sekcija pri postavljanju, uklanjanju i zamjeni blokova te iscrtano kutno
+ambijentalno zatamnjenje preko granica sekcija i dijagonalnih chunkova,
+uključujući učitavanje i uklanjanje chunkova (zahtijeva grafički prikaz):
 
 ```bash
 dotnet run --project tests/ChunkUpdateProbe/ChunkUpdateProbe.csproj -p:BuildBaseMods=false -p:BuildLocalServer=false
@@ -61,3 +65,17 @@ gustom chunku te ispisuje vrijeme obrade:
 ```bash
 dotnet run --project tests/BlockPlacementProbe/BlockPlacementProbe.csproj -p:BuildBaseMods=false
 ```
+
+`WaterFlowProbe/` provjerava širenje i povlačenje vode, granice učitanih chunkova,
+ponovno pokretanje, mrežnu interakciju i opterećenje gustog jezera.
+`WaterClientProbe/` provjerava mesh,
+teksturu, sudare i fiziku vode (zahtijeva grafički prikaz):
+
+```bash
+dotnet run --project tests/WaterFlowProbe/WaterFlowProbe.csproj
+dotnet run --project tests/WaterClientProbe/WaterClientProbe.csproj -p:BuildLocalServer=false
+```
+
+`test_network_packets.py` provjerava TCP postavke i format malih i velikih
+paketa, a `test_block_interactions.py` uključuje lokalnu provjeru odziva
+postavljanja bloka preko stvarne TCP veze.

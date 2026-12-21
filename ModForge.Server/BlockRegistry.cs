@@ -7,7 +7,8 @@ namespace ModForge.Server;
 public enum BlockMiningCategory { Default, Loose, Wood }
 
 public sealed record BlockDefinition(string ItemId, string BlockType, int MaxHealth = 20, bool Opaque = true,
-    BlockMiningCategory MiningCategory = BlockMiningCategory.Default);
+    BlockMiningCategory MiningCategory = BlockMiningCategory.Default, bool Solid = true,
+    IReadOnlyList<string>? FlowBlockTypes = null, bool Cutout = false);
 
 public abstract class ModBlock
 {
@@ -15,6 +16,9 @@ public abstract class ModBlock
     public virtual string ItemId => ItemIds.ForBlock(BlockType);
     public virtual int MaxHealth => 20;
     public virtual bool Opaque => true;
+    public virtual bool Solid => true;
+    public virtual bool Cutout => false;
+    public virtual IReadOnlyList<string>? FlowBlockTypes => null;
     public virtual BlockMiningCategory MiningCategory => BlockMiningCategory.Default;
 }
 
@@ -46,6 +50,10 @@ public sealed class BlockRegistry
     private const string LegacyBaseBlockPrefix = "ModForge.Client.Mods.Base.";
     private const string BaseBlockPrefix = "BaseMod.Client.";
     private readonly Dictionary<string, BlockDefinition> items = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, BlockDefinition> blocks = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (BlockDefinition definition, int level)> fluids = new(StringComparer.Ordinal);
+    private string[] fluidTypes = [];
+    private string[] cutoutTypes = [];
     private readonly Dictionary<string, ModMiningTool> miningTools = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ModDurableItem> durableItems = new(StringComparer.Ordinal);
     private readonly Dictionary<string, EquipmentKind> equipmentItems = new(StringComparer.Ordinal);
@@ -55,10 +63,24 @@ public sealed class BlockRegistry
         ArgumentNullException.ThrowIfNull(definition);
         if (!InventoryProtocol.IsValidItem(new(definition.ItemId, 1)) ||
             !BlockInteractionProtocol.IsValidBlockType(definition.BlockType) || definition.MaxHealth <= 0 ||
-            !Enum.IsDefined(definition.MiningCategory))
+            !Enum.IsDefined(definition.MiningCategory) ||
+            (definition.FlowBlockTypes != null &&
+             (definition.Solid || definition.FlowBlockTypes.Count == 0 ||
+              definition.FlowBlockTypes.Any(type => !BlockInteractionProtocol.IsValidBlockType(type)) ||
+              definition.FlowBlockTypes.Append(definition.BlockType).Distinct(StringComparer.Ordinal).Count() !=
+                  definition.FlowBlockTypes.Count + 1)))
             throw new ArgumentException("Invalid block definition.", nameof(definition));
         if (!items.TryAdd(definition.ItemId, definition))
             throw new ArgumentException("Duplicate block item ID.", nameof(definition));
+        blocks.TryAdd(NormalizeLegacyBlockType(definition.BlockType), definition);
+        if (definition.Cutout) cutoutTypes = cutoutTypes.Append(definition.BlockType).ToArray();
+        if (definition.FlowBlockTypes != null)
+        {
+            fluids.TryAdd(definition.BlockType, (definition, 0));
+            for (int i = 0; i < definition.FlowBlockTypes.Count; i++)
+                fluids.TryAdd(definition.FlowBlockTypes[i], (definition, i + 1));
+            fluidTypes = fluids.Keys.ToArray();
+        }
     }
 
     public bool TryGet(string itemId, out BlockDefinition definition) => items.TryGetValue(itemId, out definition!);
@@ -99,9 +121,28 @@ public sealed class BlockRegistry
     public bool TryGetBlock(string blockType, out BlockDefinition definition)
     {
         string normalizedType = NormalizeLegacyBlockType(blockType);
-        definition = items.Values.FirstOrDefault(value => NormalizeLegacyBlockType(value.BlockType) == normalizedType)!;
-        return definition != null;
+        return blocks.TryGetValue(normalizedType, out definition!);
     }
+
+    public bool TryGetFluid(string blockType, out BlockDefinition definition, out int level)
+    {
+        if (fluids.TryGetValue(blockType, out var fluid))
+        {
+            definition = fluid.definition;
+            level = fluid.level;
+            return true;
+        }
+        definition = null!;
+        level = -1;
+        return false;
+    }
+
+    public bool IsSolid(string blockType) =>
+        !TryGetFluid(blockType, out _, out _) && (!TryGetBlock(blockType, out var block) || block.Solid);
+
+    internal string[] FluidTypes => fluidTypes;
+    internal string[] CutoutTypes => cutoutTypes;
+    public bool HasFluids => fluidTypes.Length != 0;
 
     private static string NormalizeLegacyBlockType(string blockType) =>
         blockType.StartsWith(LegacyBaseBlockPrefix, StringComparison.Ordinal)
@@ -127,7 +168,8 @@ public sealed class BlockRegistry
                     if (typeof(ModBlock).IsAssignableFrom(type))
                     {
                         var block = (ModBlock)Activator.CreateInstance(type)!;
-                        registry.Register(new(block.ItemId, block.BlockType, block.MaxHealth, block.Opaque, block.MiningCategory));
+                        registry.Register(new(block.ItemId, block.BlockType, block.MaxHealth, block.Opaque,
+                            block.MiningCategory, block.Solid, block.FlowBlockTypes, block.Cutout));
                     }
                     if (typeof(ModEquipmentItem).IsAssignableFrom(type))
                         registry.RegisterEquipmentItem((ModEquipmentItem)Activator.CreateInstance(type)!);

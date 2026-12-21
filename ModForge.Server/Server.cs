@@ -109,7 +109,7 @@ public static class Server
             {
                 var packet = player.Stream.HandlePacket();
                 if (packet is not NetworkPacket p) break;
-                if (p.Code is 1 or BlockInteractionProtocol.RequestCode or BlockInteractionProtocol.UnloadCode)
+                if (p.Code is 1 or BlockInteractionProtocol.RequestCode or BlockInteractionProtocol.PredictedRequestCode or BlockInteractionProtocol.UnloadCode)
                     PacketReceived?.Invoke(player, p);
                 else
                     lock (SyncRoot) PacketReceived?.Invoke(player, p);

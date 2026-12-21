@@ -30,15 +30,16 @@ var worldGenTypeStr = Path.GetFileNameWithoutExtension(saveDir.GetFiles("*.world
 var worldGenType = ModLoader.ResolveWorldGenerator(worldGenTypeStr)
     ?? throw new InvalidOperationException($"World generator '{worldGenTypeStr}' was not found. Install its server mod in Mods.");
 var worldGen = (WorldGen)Activator.CreateInstance(worldGenType)!;
-var geometry = new WorldGeometry(dbFactory, worldGen);
-var replication = new PlayerReplication(dbFactory, geometry);
 var blockRegistry = BlockRegistry.Create(ModLoader.LoadedAssemblies);
+var geometry = new WorldGeometry(dbFactory, worldGen, blockRegistry);
+var replication = new PlayerReplication(dbFactory, geometry);
 var inventory = new InventoryService(dbFactory, geometry, blockRegistry);
+var crafting = new CraftingService(inventory, blockRegistry, ModLoader.LoadedAssemblies);
 Server.Inventory = inventory;
 inventory.InventoryChanged += replication.NotifyInventoryChanged;
 var blocks = new BlockInteractionService(dbFactory, worldGen, inventory,
     blockRegistry, geometry.Invalidate);
-var chunkRequests = new ChunkRequestService(dbFactory, worldGen, blocks);
+var chunkRequests = new ChunkRequestService(dbFactory, worldGen, blocks, blockRegistry);
 var entities = new EntityService(dbFactory, geometry, ModLoader.LoadedAssemblies);
 Server.Commands.RegisterEntities(entities, replication.Teleport);
 Server.PlayerDisconnected += _ => replication.RefreshVisibility();
@@ -60,6 +61,7 @@ Server.PacketReceived += (sender, packet) =>
         return;
     }
     if (inventory.HandlePacket(client, packet)) return;
+    if (crafting.HandlePacket(client, packet)) return;
 
     if(packet.Code == 0) // LOGIN MSG
     {
@@ -69,6 +71,7 @@ Server.PacketReceived += (sender, packet) =>
         {
             Server.Weather.SendTo(client);
             inventory.SendInitial(client);
+            crafting.SendCatalog(client);
             entities.RefreshObserver(client);
         }
     }
@@ -117,6 +120,22 @@ Server.PacketReceived += (sender, packet) =>
         replication.Combat(client, packet.Data[0], packet.Data[1], BinaryPrimitives.ReadInt32LittleEndian(packet.Data.AsSpan(2)), inventory);
         entities.RefreshAll();
     }
+    else if (packet.Code == CombatProtocol.PredictedShotCode && packet.Data.Length == 10)
+    {
+        int id = BinaryPrimitives.ReadInt32LittleEndian(packet.Data.AsSpan(6));
+        bool accepted = packet.Data[0] == CombatProtocol.Shoot &&
+            replication.Combat(client, packet.Data[0], packet.Data[1],
+                BinaryPrimitives.ReadInt32LittleEndian(packet.Data.AsSpan(2)), inventory, id);
+        if (!accepted)
+        {
+            var result = new byte[5];
+            BinaryPrimitives.WriteInt32LittleEndian(result, id);
+            try { client.Stream.SendPacket(new(CombatProtocol.ShotResultCode, result)); }
+            catch (IOException exception) { Console.Error.WriteLine($"Shot response failed: {exception.Message}"); }
+            catch (ObjectDisposedException exception) { Console.Error.WriteLine($"Shot response failed: {exception.Message}"); }
+        }
+        entities.RefreshAll();
+    }
     else if (packet.Code == 4 && packet.Data.Length == 0)
     {
         replication.Land(client);
@@ -134,4 +153,6 @@ Server.PacketReceived += (sender, packet) =>
 };
 
 // Start server
-Server.Start();
+blocks.StartFlow();
+try { Server.Start(); }
+finally { blocks.StopFlow(); }

@@ -10,11 +10,15 @@ The server plugin's generators are kept in `Server/WorldGen`.
 
 ## Source layout
 
-- `Client/` contains the client plugin, including one file per block in
-  `Blocks/`, items, entities, and the block textures in `Textures/`. These types
-  use client and graphics APIs, so they belong to the client project.
-- `Server/` contains server block definitions and the world generators compiled
-  into the server plugin.
+- `Client/Blocks/`, `Client/Items/` and `Client/Entities/` contain client
+  definitions, with one file per type. Client assets are in `Client/Assets/`,
+  including block textures in `Assets/Textures/Blocks/`.
+- `Server/Blocks/`, `Server/Items/`, `Server/Entities/` and `Server/Recipes/`
+  contain the matching server definitions, with one file per type.
+- `Server/WorldGen/` contains the server-side world generators.
+
+Folders organize the source only; namespaces remain `BaseMod.Client` and
+`BaseMod.Server` to keep existing saves, block IDs and mod discovery compatible.
 
 Select `BaseWorldGen` when creating a world. New saves use the
 `BaseMod.Server.BaseWorldGen.worldgen` marker. Existing
@@ -23,16 +27,32 @@ names remain compatible. A server without the generator reports which mod is
 missing; clients without Base use the built-in basic block as a fallback. With
 Base installed, unknown blocks fall back to Base stone.
 
-The textures under `Client/Textures/block/` are copied next to the client plugin
-DLL in `Mods/Base/Textures/block/` and used by matching Base blocks. Grass uses
+The textures under `Client/Assets/Textures/Blocks/` are copied to
+`Mods/Base/Assets/Textures/Blocks/` next to the client plugin DLL and used by matching Base blocks. Grass uses
 separate tinted top, side, and dirt textures; dirt, stone, cobblestone, sand, gravel,
 bricks, granite, and andesite use single-texture full-block images. Optional
-root-level `<name>.png` files take precedence over matching packaged
-`block/<name>.png` files. Missing or unreadable textures use generated solid
+`Assets/Textures/<name>.png` files take precedence over matching packaged
+`Blocks/<name>.png` files. Legacy `Textures/<name>.png` overrides are still
+supported, after the new overrides. Missing or unreadable textures use generated solid
 colors. All clients should install the same mods; there is no mod negotiation.
 
-The deterministic terrain has a level spawn at `(0, 1, 0)`. Building the client
-also builds the local server; published clients include it in `LocalServer`.
+`BaseWorldGen` creates deterministic plains, forests, deserts and mountains.
+Forests have more trees; deserts contain sand and sandstone, while mountains
+have gravel, stone and snow. Low terrain fills with water to sea level, with
+sandy lake beds. Terrain has a level spawn at `(0, 1, 0)`.
+Previously generated chunks remain unchanged, so boundaries against newly
+generated terrain in existing saves may be abrupt. Building the client also
+builds the local server; published clients include it in `LocalServer`.
+
+Water sources are available as `base:water` (for example, `/give base:water`).
+They flow downward and sideways over solid support in loaded chunks; flow
+resumes when neighboring chunks load and drains after replacing the source
+with a solid block. Water cannot be mined or targeted; blocks behind it can be.
+Players can swim by holding jump. Still water is not continuously simulated;
+nearby changes and newly loaded chunk boundaries wake the flow. Flow work is
+limited per tick. Still and flowing water use animated texture frames; their
+transparency is approximate. Their blue/green tint follows the BaseWorldGen
+biome at each location, including in worlds using another generator.
 
 ## Items
 
@@ -85,8 +105,8 @@ while gameplay is active. `ItemActions.SendChat` sends ordinary non-command chat
 through the existing server protocol. Mods are trusted code, not sandboxed.
 
 Inventory slots, counts and remaining durability are server-authoritative and
-persist with the world; players can swap their own slots. There is no crafting,
-equipment or mod negotiation. The use
+persist with the world; players can swap their own slots and use registered
+equipment. The use
 callback cannot make a server-authoritative change to health, combat, or blocks.
 Existing attacks remain independent of the selected item. Client-side world
 changes or forged packets are not authoritative item behavior.
@@ -94,6 +114,23 @@ changes or forged packets are not authoritative item behavior.
 Trusted server mods can use `Server.Inventory.SetSlot` or `Server.Inventory.Give`
 to grant items. Client-side item use callbacks are not authoritative; meaningful
 world-changing effects require separate server-side validation.
+
+## Crafting
+
+The inventory's Crafting tab lists recipes with enough ingredients and output
+space. The server checks and applies each recipe after its timer; disconnecting
+before completion cancels the craft. One log makes four planks, and two planks
+make four sticks. Swords use one stick and two stone; shovels use two sticks
+and one stone; axes use two sticks and three stone. Three sticks make a bow,
+and one stick plus one stone make four arrows.
+
+Server mods add a public parameterless subclass of `ModForge.Server.Recipe`.
+Override its unique `Id`, `OutputItemId`, `DurationMs`, and `Ingredients`, and
+optionally `OutputCount`. Ingredients are `RecipeIngredient` values from
+`ModForge.Core.Network`. The server discovers recipes via reflection and sends
+them to the client. See the [main README](../README.md#mods-and-recipes) for an
+example and the recipe limits. Provide the matching output item in the client
+mod, and register durable or equipment items on the server.
 
 ## Placeable Blocks
 

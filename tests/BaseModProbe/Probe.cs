@@ -16,11 +16,17 @@ static class Probe
         if (!condition) throw new Exception(message);
     }
 
-    static void Main()
+    static void Main(string[] args)
     {
         Check(typeof(GrassBlock).Assembly != typeof(Block).Assembly, "Base blocks must be in a separate assembly");
         Check(typeof(BaseWorldGen).Assembly != typeof(ModForge.Server.WorldGen).Assembly,
             "Base generator must be in a separate assembly");
+        if (args.Contains("--biomes-only"))
+        {
+            BiomeProbe.Run(new BaseWorldGen(), ModForge.Server.BlockRegistry.Create([typeof(BaseWorldGen).Assembly]));
+            Console.WriteLine("Base mod biome probe passed");
+            return;
+        }
         var baseMods = Path.Combine(Path.GetTempPath(), "modforge-base-" + Guid.NewGuid());
         Directory.CreateDirectory(baseMods);
         File.Copy(typeof(GrassBlock).Assembly.Location, Path.Combine(baseMods, "Base.Client.dll"));
@@ -71,16 +77,18 @@ static class Probe
                 .SequenceEqual(chunkSnapshots[(chunkX, chunkY, chunkZ)]),
                 $"Generation order changed chunk ({chunkX}, {chunkY}, {chunkZ})");
 
-        Check(types.SetEquals(new[] { typeof(GrassBlock).FullName!, typeof(DirtBlock).FullName!,
-                typeof(StoneBlock).FullName!, typeof(LogBlock).FullName!, typeof(LeavesBlock).FullName! }),
+        Check(new[] { typeof(GrassBlock).FullName!, typeof(DirtBlock).FullName!,
+                typeof(StoneBlock).FullName!, typeof(LogBlock).FullName!, typeof(LeavesBlock).FullName! }.All(types.Contains),
             "Expected grass, dirt, stone, logs and leaves");
         Check(generator.GetSpawnPosition() == (0, 1, 0), "Spawn must match server spawn");
         Check(generated[(0, 0, 0)].Type == typeof(GrassBlock).FullName && !generated.ContainsKey((0, 1, 0)),
             "Spawn must be above grass");
         Check(generated.Where(pair => pair.Value.Type == typeof(GrassBlock).FullName)
             .Select(pair => pair.Key.Item2).Distinct().Count() > 2, "Expected varied terrain heights");
-        var terrainHeights = generated.Where(pair => pair.Value.Type == typeof(GrassBlock).FullName)
-            .ToDictionary(pair => (pair.Key.Item1, pair.Key.Item3), pair => pair.Key.Item2);
+        var terrainHeights = generated.Where(pair => pair.Value.Type == typeof(GrassBlock).FullName ||
+                pair.Value.Type == typeof(SandBlock).FullName)
+            .GroupBy(pair => (pair.Key.Item1, pair.Key.Item3))
+            .ToDictionary(group => group.Key, group => group.Max(pair => pair.Key.Item2));
         var trunks = generated.Where(pair => pair.Value.Type == typeof(LogBlock).FullName)
             .GroupBy(pair => (x: pair.Key.Item1, z: pair.Key.Item3))
             .Where(trunk => trunk.Key.x >= -29 && trunk.Key.x <= 44 && trunk.Key.z >= -29 && trunk.Key.z <= 44)
@@ -103,7 +111,7 @@ static class Probe
                 var position = (x + dx, top + dy, z + dz);
                 Check(terrainHeights.TryGetValue((position.Item1, position.Item3), out int terrainHeight),
                     $"Missing terrain column at ({position.Item1}, {position.Item3})");
-                if (position.Item2 <= terrainHeight) continue;
+                if (position.Item2 <= terrainHeight || position.Item2 <= -3) continue;
                 string expected = dx == 0 && dz == 0 && dy <= 0
                     ? typeof(LogBlock).FullName! : typeof(LeavesBlock).FullName!;
                 Check(generated.TryGetValue(position, out var block) && block.Type == expected,
@@ -121,11 +129,20 @@ static class Probe
         {
             var (x, y, z) = position;
             if (x <= -32 || x >= 47 || z <= -32 || z >= 47 || y <= -16 || y >= 15) continue;
-            bool exposed = !generated.ContainsKey((x, y + 1, z)) || !generated.ContainsKey((x - 1, y, z)) ||
-                !generated.ContainsKey((x + 1, y, z)) || !generated.ContainsKey((x, y, z - 1)) ||
-                !generated.ContainsKey((x, y, z + 1));
+            if (block.Type == typeof(WaterBlock).FullName || block.Type == typeof(LeavesBlock).FullName)
+            {
+                Check(block.Surface, "Transparent blocks must be included in snapshots");
+                continue;
+            }
+            bool Open((int, int, int) point) =>
+                !generated.TryGetValue(point, out var neighbor) || neighbor.Type == typeof(WaterBlock).FullName ||
+                neighbor.Type == typeof(LeavesBlock).FullName;
+            bool exposed = Open((x, y + 1, z)) || Open((x - 1, y, z)) ||
+                Open((x + 1, y, z)) || Open((x, y, z - 1)) || Open((x, y, z + 1));
             Check(block.Surface == exposed, $"Incorrect exposure at {position}");
         }
+
+        BiomeProbe.Run(generator, registry);
 
         var temp = Path.Combine(Path.GetTempPath(), "modforge-probe-" + Guid.NewGuid());
         Directory.CreateDirectory(temp);
@@ -172,11 +189,15 @@ static class Probe
             var grass = scene.Grass.GetChunkTexture();
             var pixels = new Color[1];
             grass.GetData(pixels);
-            Check(pixels[0] == Color.CornflowerBlue, "Grass must load its optional PNG texture");
+            Check(pixels[0] == Color.CornflowerBlue, "New texture override must take precedence");
+            scene.Stone.GetChunkTexture().GetData(pixels);
+            Check(pixels[0] == Color.HotPink, "Block texture must load from Assets/Textures/Blocks");
+            scene.Dirt.GetChunkTexture().GetData(pixels);
+            Check(pixels[0] == Color.YellowGreen, "Legacy texture override must still load");
         }
         finally
         {
-            if (ProbeScene.TexturePath != null) File.Delete(ProbeScene.TexturePath);
+            foreach (string texturePath in ProbeScene.TexturePaths) File.Delete(texturePath);
             Directory.Delete(temp, true);
             Directory.Delete(baseMods, true);
         }
@@ -192,23 +213,30 @@ public sealed class ProbeScene(ModForge.Client.ModForge game, ModForge.Client.Wo
 {
     private int frames;
     private bool skyChecked;
-    public static string? TexturePath { get; private set; }
+    public static List<string> TexturePaths { get; } = [];
     public GrassBlock Grass { get; private set; } = null!;
     public DirtBlock Dirt { get; private set; } = null!;
     public StoneBlock Stone { get; private set; } = null!;
 
     public override void Initialize()
     {
-        string directory = Path.Combine(Path.GetDirectoryName(typeof(GrassBlock).Assembly.Location)!, "Textures");
-        Directory.CreateDirectory(directory);
-        string texturePath = Path.Combine(directory, "grass.png");
-        using (var stream = new FileStream(texturePath, FileMode.CreateNew))
+        string modDirectory = Path.GetDirectoryName(typeof(GrassBlock).Assembly.Location)!;
+        string textures = Path.Combine(modDirectory, "Assets", "Textures");
+        string legacyTextures = Path.Combine(modDirectory, "Textures");
+        void WriteTexture(string directory, string name, Color color)
         {
-            TexturePath = texturePath;
+            Directory.CreateDirectory(directory);
+            string path = Path.Combine(directory, name + ".png");
+            using var stream = new FileStream(path, FileMode.CreateNew);
+            TexturePaths.Add(path);
             using var texture = new Texture2D(Game.GraphicsDevice, 1, 1);
-            texture.SetData(new[] { Color.CornflowerBlue });
+            texture.SetData(new[] { color });
             texture.SaveAsPng(stream, 1, 1);
         }
+        WriteTexture(legacyTextures, "grass", Color.Red);
+        WriteTexture(legacyTextures, "dirt", Color.YellowGreen);
+        WriteTexture(textures, "grass", Color.CornflowerBlue);
+        WriteTexture(Path.Combine(textures, "Blocks"), "stone", Color.HotPink);
         Add(Grass = new GrassBlock(this) { Position = new Vector3(-1, 2, -3) });
         Add(Dirt = new DirtBlock(this) { Position = new Vector3(0, 2, -3) });
         Add(Stone = new StoneBlock(this) { Position = new Vector3(1, 2, -3) });
@@ -252,6 +280,9 @@ public sealed class ProbeScene(ModForge.Client.ModForge game, ModForge.Client.Wo
         var day = Sample(0.65f, 0.5f);
         var night = Sample(0.65f, 0f);
         var below = Sample(-0.65f, 0.5f);
+        var horizon = Sample(0f, 0.5f);
+        var nightBelow = Sample(-0.65f, 0f);
+        var nightHorizon = Sample(0f, 0f);
         using var rainTarget = new RenderTarget2D(GraphicsDevice, 320, 240, false,
             SurfaceFormat.Color, DepthFormat.Depth24);
         using var rain = new RainWeatherEffect(GraphicsDevice);
@@ -274,8 +305,9 @@ public sealed class ProbeScene(ModForge.Client.ModForge game, ModForge.Client.Wo
         var sleeperPixels = new Color[320 * 240];
         rainTarget.GetData(sleeperPixels);
         GraphicsDevice.SetRenderTargets(oldTargets);
-        if (day.B <= night.B || night.B <= below.B || below.B > 3)
-            throw new Exception($"Unexpected sky colors: day={day}, night={night}, below={below}");
+        if (day.B <= night.B || below.B < 100 || Math.Abs(below.B - horizon.B) > 10 ||
+            nightBelow.B == 0 || Math.Abs(nightBelow.B - nightHorizon.B) > 10)
+            throw new Exception($"Unexpected sky colors: day={day}, night={night}, below={below}, horizon={horizon}, nightBelow={nightBelow}, nightHorizon={nightHorizon}");
         if (!rainPixels.Any(pixel => pixel.R > 0 || pixel.G > 0 || pixel.B > 0))
             throw new Exception("Rain did not render any pixels");
         if (!sleeperPixels.Any(pixel => pixel.R > 0 || pixel.G > 0 || pixel.B > 0))
