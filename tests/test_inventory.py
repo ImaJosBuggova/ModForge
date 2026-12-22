@@ -13,6 +13,7 @@ HARNESS = r'''
 using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
+using System.Numerics;
 using Microsoft.EntityFrameworkCore;
 using ModForge.Core;
 using ModForge.Core.Network;
@@ -137,6 +138,78 @@ static class Test
             !service.Give("observer", new InventorySlot("plugin:custom", 0)), "Invalid give accepted");
         NoPacket(client);
 
+        var dropClock = DateTimeOffset.UtcNow;
+        var dropGeometry = new WorldGeometry(factory, new TestWorld(false), registry);
+        var drops = new ItemDropService(factory, service, dropGeometry, () => dropClock);
+        service.ItemDrops = drops;
+        service.SendInitial(connection);
+        moved = State(client, false);
+        service.HandlePacket(connection, new(InventoryProtocol.PredictedOperationCode,
+            InventoryProtocol.PredictedTransfer(50, 1, 15, 5, moved)));
+        result = Receive(client);
+        Check(InventoryProtocol.TryReadPredictedResult(result.Data, out requestId, out predicted) &&
+            predicted!.Slots[1]?.Count == 5 && predicted.Slots[15]?.Count == 5, "Split stack");
+        service.HandlePacket(connection, new(InventoryProtocol.PredictedOperationCode,
+            InventoryProtocol.PredictedTransfer(51, 15, 1, 1, predicted!)));
+        result = Receive(client);
+        Check(InventoryProtocol.TryReadPredictedResult(result.Data, out requestId, out predicted) &&
+            predicted!.Slots[1]?.Count == 6 && predicted.Slots[15]?.Count == 4, "Merge one item");
+        service.HandlePacket(connection, new(InventoryProtocol.PredictedOperationCode,
+            InventoryProtocol.PredictedTransfer(52, 15, InventoryProtocol.Outside, 3, predicted!)));
+        var dropPacket = Receive(client);
+        Check(dropPacket.Code == ItemDropProtocol.State && dropPacket.AsType<ItemDropStateData>().Count == 3,
+            "Inventory drop not broadcast");
+        result = Receive(client);
+        Check(InventoryProtocol.TryReadPredictedResult(result.Data, out requestId, out predicted) &&
+            predicted!.Slots[15]?.Count == 1, "Inventory drop did not remove exactly three items");
+        dropClock = dropClock.AddSeconds(1);
+        drops.Tick();
+        while ((result = Receive(client)).Code == ItemDropProtocol.State) { }
+        Check(result.Code == InventoryProtocol.StateCode, "Dropped stack was not picked up");
+        Check(Receive(client).Code == ItemDropProtocol.Removal, "Collected drop was not removed");
+        Check(service.SetSlot(observerId, 15, null), "Clear split slot");
+        State(client, false);
+        Check(service.SetSlot(observerId, 1, new InventorySlot("plugin:custom", 10)), "Restore test stack");
+        State(client, false);
+        using (var context = factory.CreateDbContext())
+        {
+            context.Chunks.Add(new Chunk { X = 25, Y = 0, Z = 25,
+                Blocks = [new Block { X = 0, Y = 0, Z = 0, Type = "test:ground", Surface = true }] });
+            context.SaveChanges();
+        }
+        List<(ItemDropStateData state, long created)> falling;
+        using (var context = factory.CreateDbContext())
+        {
+            var db = context.Database.GetDbConnection();
+            db.Open();
+            using var transaction = db.BeginTransaction();
+            falling = drops.Insert(db, transaction, new Vector3(400, 4, 400), [new InventorySlot("test:falling", 1)]);
+            transaction.Commit();
+        }
+        drops.Publish(falling);
+        for (int i = 0; i < 10; i++) drops.Tick();
+        Check(falling[0].state.PositionY >= 0.61f && falling[0].state.PositionY < 0.73f,
+            "Dropped item did not fall and stop on solid ground");
+        var restored = new ItemDropService(factory, service, dropGeometry, () => dropClock);
+        using (var context = factory.CreateDbContext())
+        {
+            var sql = context.Database.GetDbConnection();
+            sql.Open();
+            using var command = sql.CreateCommand();
+            command.CommandText = "SELECT Y FROM WorldItemDrops WHERE ItemId = 'test:falling'";
+            Check(Convert.ToDouble(command.ExecuteScalar()) < 0.73, "Drop position did not persist");
+        }
+        dropClock = dropClock.AddMinutes(3);
+        restored.Tick();
+        using (var context = factory.CreateDbContext())
+        {
+            var sql = context.Database.GetDbConnection();
+            sql.Open();
+            using var command = sql.CreateCommand();
+            command.CommandText = "SELECT COUNT(*) FROM WorldItemDrops WHERE ItemId = 'test:falling'";
+            Check(Convert.ToInt32(command.ExecuteScalar()) == 0, "Expired drop survived restart");
+        }
+
         Check(service.SetSlot(observerId, 20, new InventorySlot("test:helm", 1)), "Grant helmet");
         State(client, false);
         service.HandlePacket(connection, new NetworkPacket(10, [1, 20, 30]));
@@ -156,6 +229,20 @@ static class Test
         Check(InventoryProtocol.TryReadPredictedResult(result.Data, out requestId, out predicted) &&
             requestId == 45 && predicted!.Slots[1]?.Count == 10 && predicted.Slots[30]?.ItemId == "test:helm2",
             "Rejected equipment prediction must return unchanged state");
+        service.HandlePacket(connection, new NetworkPacket(InventoryProtocol.PredictedOperationCode,
+            InventoryProtocol.PredictedTransfer(46, 1, 30, 1, moved)));
+        result = Receive(client);
+        Check(InventoryProtocol.TryReadPredictedResult(result.Data, out requestId, out predicted) &&
+            requestId == 46 && predicted!.Slots[1]?.Count == 10 && predicted.Slots[30]?.ItemId == "test:helm2",
+            "Rejected equipment transfer must return unchanged state");
+        var staleSlots = (InventorySlot?[])moved.Slots.Clone();
+        staleSlots[1] = new InventorySlot("plugin:custom", 9);
+        service.HandlePacket(connection, new NetworkPacket(InventoryProtocol.PredictedOperationCode,
+            InventoryProtocol.PredictedTransfer(47, 1, 25, 1, moved with { Slots = staleSlots })));
+        result = Receive(client);
+        Check(InventoryProtocol.TryReadPredictedResult(result.Data, out requestId, out predicted) &&
+            requestId == 47 && predicted!.Slots[1]?.Count == 10 && predicted.Slots[25] == null,
+            "Stale transfer must return unchanged authoritative state");
         Check(!service.SetSlot(observerId, 30, new InventorySlot("test:helm", 2)) &&
               !service.SetSlot(observerId, 31, new InventorySlot("test:helm", 1)) &&
               !service.SetSlot(observerId, 22, new InventorySlot("test:ring", 2)), "Reject invalid equipment grants");
@@ -239,6 +326,28 @@ static class Test
         Check(!service.Give("observer", new InventorySlot("plugin:custom", 1)), "Full inventory accepted item");
         service.SendInitial(connection);
         Check(State(client, false).Slots.Take(InventoryProtocol.StorageSlotCount).All(slot => slot == new InventorySlot("full:item", 9999)), "Full inventory changed");
+        List<(ItemDropStateData state, long created)> fullDrop;
+        using (var context = factory.CreateDbContext())
+        {
+            var db = context.Database.GetDbConnection();
+            db.Open();
+            using var transaction = db.BeginTransaction();
+            fullDrop = drops.Insert(db, transaction, new Vector3(0, 2, 0), [new InventorySlot("test:overflow", 1)]);
+            transaction.Commit();
+        }
+        drops.Publish(fullDrop);
+        Check(Receive(client).Code == ItemDropProtocol.State, "Full-inventory drop was not spawned");
+        dropClock = dropClock.AddSeconds(1);
+        drops.Tick();
+        Check(Receive(client).Code == ItemDropProtocol.State, "Full-inventory drop did not fall");
+        using (var context = factory.CreateDbContext())
+        {
+            var db = context.Database.GetDbConnection();
+            db.Open();
+            using var command = db.CreateCommand();
+            command.CommandText = "SELECT COUNT(*) FROM WorldItemDrops WHERE ItemId = 'test:overflow'";
+            Check(Convert.ToInt32(command.ExecuteScalar()) == 1, "Full inventory destroyed the drop");
+        }
         Sql(factory, $"DELETE FROM InventorySlots WHERE PlayerId = {observerId}");
         service.SendInitial(connection);
         Check(State(client, false).Slots.All(slot => slot == null), "Empty inventory must stay empty");

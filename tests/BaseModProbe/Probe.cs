@@ -53,7 +53,16 @@ static class Probe
             ("base:shortgrass", typeof(ShortGrassBlock)), ("base:dandelion", typeof(DandelionBlock)),
             ("base:poppy", typeof(PoppyBlock)), ("base:cornflower", typeof(CornflowerBlock)) })
             Check(registry.TryGet(id, out var plant) && plant.BlockType == type.FullName &&
-                !plant.Solid && !plant.Opaque && plant.Cutout, $"{id} plant registration");
+                !plant.Solid && !plant.Opaque && plant.Cutout && plant.MaxHealth == 1, $"{id} plant registration");
+        Check(new ShortGrass().GetDrops(Random.Shared).Single() == new InventorySlot("base:seeds", 1),
+            "Short grass must drop seeds");
+        Check(new Grass().GetDrops(Random.Shared).Single() == new InventorySlot("base:dirt", 1) &&
+            registry.TryGetBlock(typeof(GrassBlock).FullName!, out var grassDefinition) &&
+            grassDefinition.CoveredReplacementType == typeof(DirtBlock).FullName,
+            "Grass must drop dirt and become dirt when covered");
+        foreach (var flower in new Plant[] { new Dandelion(), new Poppy(), new Cornflower() })
+            Check(flower.GetDrops(Random.Shared).Single() == new InventorySlot(flower.ItemId, 1),
+                "Flowers must drop themselves");
         foreach (var (recipe, input, output, count) in new (ModForge.Server.Recipe, string, string, int)[] {
             (new BirchPlanksRecipe(), "base:birchlog", "base:birchplanks", 4),
             (new SprucePlanksRecipe(), "base:sprucelog", "base:spruceplanks", 4),
@@ -119,7 +128,7 @@ static class Probe
             pair.Value.Type == typeof(ShortGrassBlock).FullName || pair.Value.Type == typeof(DandelionBlock).FullName ||
             pair.Value.Type == typeof(PoppyBlock).FullName || pair.Value.Type == typeof(CornflowerBlock).FullName))
         {
-            Check(!block.Opaque && block.Surface &&
+            Check(!block.Opaque && block.Surface && block.Health == 1 &&
                 generated.TryGetValue((position.Item1, position.Item2 - 1, position.Item3), out var ground) &&
                 ground.Type == typeof(GrassBlock).FullName, $"Plant at {position} must stand on grass");
         }
@@ -294,6 +303,10 @@ public sealed class ProbeScene(ModForge.Client.ModForge game, ModForge.Client.Wo
             var plant = plantChunk.OfType<PoppyBlock>().Single();
             if (plant.IsSolid || !plant.IsCutout || !plant.IsTransparent)
                 throw new Exception("Plant collision or cutout properties are incorrect");
+            var pickaxe = new BaseMod.Client.Pickaxe();
+            if (pickaxe.PredictMiningDamage(new StoneBlock(this)) != 4 ||
+                pickaxe.PredictMiningDamage(new DirtBlock(this)) != 1)
+                throw new Exception("Pickaxe client mining prediction does not match server categories");
             var mesh = typeof(ModForge.Client.World.Chunk).GetField("mesh", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .GetValue(plantChunk)!;
             var batches = (Dictionary<(int, int, int), List<(Texture2D texture, VertexBuffer buffer, int count, bool transparent)>>)

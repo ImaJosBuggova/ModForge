@@ -60,16 +60,21 @@ static class Probe
             Transform = new PlayerTransformData() };
         Server.Players.TryAdd(connection, 0);
         var world = new EmptyWorld();
-        var inventory = new InventoryService(factory, new WorldGeometry(factory, world));
+        var geometry = new WorldGeometry(factory, world);
+        var inventory = new InventoryService(factory, geometry);
         var registry = BlockRegistry.Create([]);
         registry.Register(new BlockDefinition("base:stone", "BaseMod.Client.StoneBlock"));
         registry.Register(new BlockDefinition("base:dirt", "BaseMod.Client.DirtBlock",
             MiningCategory: BlockMiningCategory.Loose));
+        registry.Register(new BlockDefinition("base:grass", "BaseMod.Client.GrassBlock",
+            CoveredReplacementType: "BaseMod.Client.DirtBlock"));
         registry.RegisterMiningTool(new ProbeShovel());
         registry.Register(new BlockDefinition("mod:block", "Example.Mod.Block", 7));
         Check(registry.TryGet("mod:block", out var modBlock) && modBlock.MaxHealth == 7, "mod registry");
         int invalidations = 0;
-        var service = new BlockInteractionService(factory, world, inventory, registry, (_, _, _) => invalidations++);
+        var clock = DateTimeOffset.UtcNow;
+        var itemDrops = new ItemDropService(factory, inventory, geometry, () => clock);
+        var service = new BlockInteractionService(factory, world, inventory, registry, (_, _, _) => invalidations++, itemDrops);
         service.ChunkSent(connection, 0, 0, -1);
         Check(BlockInteractionProtocol.TryReadUpdate(Receive(client).Data, out var initial) && initial!.Health == 2, "health snapshot");
         using var observerClient = new TcpClient();
@@ -138,12 +143,25 @@ static class Probe
             System.Threading.Thread.Sleep(160);
             service.HandlePacket(connection, new(18, BlockInteractionProtocol.WriteRequest(mine)));
             var packet = Receive(client);
+            if (packet.Code == ItemDropProtocol.State)
+            {
+                Check(index == 19 && packet.AsType<ItemDropStateData>().ItemId == "base:stone",
+                    "mining did not spawn a stone drop");
+                packet = Receive(client);
+            }
             Check(BlockInteractionProtocol.TryReadUpdate(packet.Data, out var update) && update!.Health == 19 - index, "mining health");
             Check(invalidations == (index == 19 ? 2 : 1), "health-only damage invalidated collision geometry");
         }
         var neighbor = Receive(client);
         Check(BlockInteractionProtocol.TryReadUpdate(neighbor.Data, out var revealed) && revealed!.Z == -3 && revealed.Health == 2, "neighbor reveal");
-        Check(InventoryProtocol.TryDeserialize(Receive(client).Data, out _), "collected block inventory");
+        clock = clock.AddSeconds(2);
+        connection.Transform = new PlayerTransformData { PositionZ = -1 };
+        itemDrops.Tick();
+        var pickupPacket = Receive(client);
+        while (pickupPacket.Code == ItemDropProtocol.State) pickupPacket = Receive(client);
+        Check(InventoryProtocol.TryDeserialize(pickupPacket.Data, out _), "collected block inventory");
+        Receive(client);
+        connection.Transform = new PlayerTransformData();
         factory = new DbFactory(args[0]);
         using (var context = factory.CreateDbContext())
         {
@@ -160,7 +178,9 @@ static class Probe
         {
             connection.LastMineTicks = 0;
             service.HandlePacket(connection, new(18, BlockInteractionProtocol.WriteRequest(hit)));
-            Check(BlockInteractionProtocol.TryReadUpdate(Receive(client).Data, out var update) &&
+            var packet = Receive(client);
+            while (packet.Code == ItemDropProtocol.State) packet = Receive(client);
+            Check(BlockInteractionProtocol.TryReadUpdate(packet.Data, out var update) &&
                 update!.Health == health, $"mining health should be {health}");
         }
         Hit(target with { Slot = 5 }, 19);
@@ -196,11 +216,35 @@ static class Probe
             context.SaveChanges();
         }
         Hit(target, 0);
-        Check(InventoryProtocol.TryDeserialize(Receive(client).Data, out var collected) &&
-            collected!.Slots[6]!.Count == 21, "shovel-mined block was not collected");
         using (var context = factory.CreateDbContext())
+        {
             Check(!context.Blocks.Any(), "shovel-mined block was not removed");
+            var db = context.Database.GetDbConnection();
+            db.Open();
+            using var command = db.CreateCommand();
+            command.CommandText = "SELECT COUNT(*) FROM WorldItemDrops WHERE ItemId = 'base:dirt'";
+            Check(Convert.ToInt32(command.ExecuteScalar()) == 1, "shovel-mined block did not drop");
+        }
         Check(invalidations == 3, "geometry invalidation");
+        using (var context = factory.CreateDbContext())
+        {
+            var chunk = context.Chunks.Single(value => value.X == 0 && value.Y == 0 && value.Z == -1);
+            context.Blocks.AddRange(
+                new Block { X = 0, Y = 2, Z = 13, Type = "BaseMod.Client.StoneBlock", Health = 20, Surface = true, Chunk = chunk },
+                new Block { X = 0, Y = 1, Z = 14, Type = "BaseMod.Client.GrassBlock", Health = 20, Surface = true, Chunk = chunk });
+            context.SaveChanges();
+        }
+        Check(inventory.SetSlot(player.Id, 5, new InventorySlot("base:stone", 1)), "grant placement block");
+        Receive(client);
+        service.HandlePacket(connection, new(18, BlockInteractionProtocol.WriteRequest(request with { Slot = 5 })));
+        Check(BlockInteractionProtocol.TryReadUpdate(Receive(client).Data, out var placedOnGrass) &&
+            placedOnGrass!.Z == -2 && placedOnGrass.Y == 2, "placement update");
+        Check(BlockInteractionProtocol.TryReadUpdate(Receive(client).Data, out var dirtUpdate) &&
+            dirtUpdate!.Z == -2 && dirtUpdate.Y == 1 && dirtUpdate.Type == "BaseMod.Client.DirtBlock",
+            "covered grass update");
+        using (var context = factory.CreateDbContext())
+            Check(context.Blocks.Single(block => block.Y == 1).Type == "BaseMod.Client.DirtBlock",
+                "covered grass replacement was not persisted");
         Check(!BlockInteractionProtocol.TryReadRequest(new byte[16], out _), "oversized request accepted");
         Check(!BlockInteractionProtocol.TryReadUpdate(new byte[200], out _), "oversized update accepted");
         Server.Players.TryRemove(connection, out _);
@@ -425,9 +469,12 @@ class BlockNetworkTests(ServerFixture):
             send_packet(alice, 18, struct.pack("<BiiiBB", 0, 0, 2, 1, 5, 6))
             update = receive(alice, 19, lambda payload: struct.unpack_from("<3i", payload) == (0, 2, 1))
             self.assertEqual(struct.unpack_from("<i", update, 12)[0], health)
-        receive(alice, 10)
-        self.assertFalse(any(code == 19 for code, _ in packets_until_chat(bob, "unloaded-check")))
         with sqlite3.connect(self.database) as database:
             self.assertEqual(database.execute("SELECT Count FROM InventorySlots WHERE PlayerId = "
-                                              "(SELECT Id FROM Players WHERE Username='Alice') AND Slot=6").fetchone()[0], 20)
+                                              "(SELECT Id FROM Players WHERE Username='Alice') AND Slot=6").fetchone()[0], 19)
+            self.assertEqual(database.execute("SELECT COUNT(*) FROM WorldItemDrops WHERE ItemId='base:dirt'").fetchone()[0], 1)
+        self.assertFalse(any(code == 19 for code, _ in packets_until_chat(bob, "unloaded-check")))
+        with sqlite3.connect(self.database) as database:
+            self.assertIn(database.execute("SELECT Count FROM InventorySlots WHERE PlayerId = "
+                                          "(SELECT Id FROM Players WHERE Username='Alice') AND Slot=6").fetchone()[0], (19, 20))
             self.assertEqual(database.execute("SELECT COUNT(*) FROM Blocks WHERE ChunkId=? AND X=0 AND Y=2 AND Z=1", (chunk,)).fetchone()[0], 0)

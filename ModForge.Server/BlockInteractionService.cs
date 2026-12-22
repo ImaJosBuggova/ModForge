@@ -12,7 +12,7 @@ using ModForge.Server.Model;
 namespace ModForge.Server;
 
 public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldGen, InventoryService inventory,
-    BlockRegistry registry, Action<int, int, int> invalidateGeometry)
+    BlockRegistry registry, Action<int, int, int> invalidateGeometry, ItemDropService? itemDrops = null)
 {
     private const float Reach = 5f;
     private readonly object interactionLock = new();
@@ -268,9 +268,12 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
         for (int z = (int)Math.Ceiling(rayMin.Z); z <= Math.Floor(rayMax.Z); z++)
         {
             var center = new Vector3(x, y, z);
-            if (RayBox(eye, direction, center - new Vector3(0.5f), center + new Vector3(0.5f), nearest,
-                    out float distance, out int face) && Find((x, y, z)) is { } candidate &&
-                    !registry.TryGetFluid(candidate.Type, out _, out _) && distance < nearest)
+            if (Find((x, y, z)) is not { } candidate ||
+                registry.TryGetFluid(candidate.Type, out _, out _)) continue;
+            var bounds = registry.TryGetBlock(candidate.Type, out var hitDefinition) && hitDefinition.Bounds != null
+                ? hitDefinition.Bounds(candidate.Type) : (new Vector3(-0.5f), new Vector3(0.5f));
+            if (RayBox(eye, direction, center + bounds.Item1, center + bounds.Item2, nearest,
+                    out float distance, out int face) && distance < nearest)
             {
                 nearest = distance;
                 hit = (x, y, z);
@@ -294,7 +297,7 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
         if (request.Action == BlockInteractionProtocol.Mine && player.LastMineTicks != 0 &&
             mineTicks + mineGrace < player.LastMineTicks + mineInterval) return;
         var updates = new List<BlockInteractionUpdate>();
-        string? droppedItem = null;
+        var spawnedDrops = new List<(ItemDropStateData state, long created)>();
         int miningDamage = 1;
         InventorySlot? wornTool = null;
         if (request.Action == BlockInteractionProtocol.Mine && request.Slot < 10)
@@ -328,11 +331,18 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
                 Add(command, "@durability", wornTool.Durability!.Value);
                 if (command.ExecuteNonQuery() != 1) return;
             }
-            minedBlock.HealthStat.Value = Math.Max(0, minedBlock.HealthStat.Value - miningDamage);
+            int maxHealth = registry.TryGetBlock(minedBlock.Type, out var currentDefinition)
+                ? currentDefinition.MaxHealth : minedBlock.HealthStat.Value;
+            minedBlock.HealthStat.Value = Math.Max(0, Math.Min(minedBlock.HealthStat.Value, maxHealth) - miningDamage);
             if (minedBlock.Health == 0)
             {
                 if ((!registry.TryGetFluid(minedBlock.Type, out _, out int fluidLevel) || fluidLevel == 0) &&
-                    registry.TryGetBlock(minedBlock.Type, out var definition)) droppedItem = definition.ItemId;
+                    registry.TryGetBlock(minedBlock.Type, out var definition) && itemDrops != null)
+                {
+                    var loot = definition.Loot?.Invoke(Random.Shared) ?? [new InventorySlot(definition.ItemId, 1)];
+                    spawnedDrops = itemDrops.Insert(context.Database.GetDbConnection(), transaction.GetDbTransaction(),
+                        new Vector3(target.Item1, target.Item2, target.Item3), loot.Take(64));
+                }
                 context.Blocks.Remove(minedBlock);
                 updates.Add(new(target.Item1, target.Item2, target.Item3, "", 0));
                 foreach (var face in Faces)
@@ -383,6 +393,9 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
                 count = reader.GetInt32(1);
             }
             if (count < 1 || !registry.TryGet(itemId, out var definition)) return;
+            string? placedType = definition.PlacementTypes == null ? definition.BlockType :
+                definition.PlacementTypes[request.Face];
+            if (placedType == null || (definition.PlacementTypes != null && !registry.IsSolid(targetData.Value.Type))) return;
             command.Parameters.Clear();
             command.CommandText = count == 1
                 ? "DELETE FROM InventorySlots WHERE PlayerId = @player AND Slot = @slot AND ItemId = @item AND Count = @count"
@@ -400,20 +413,39 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
             }
             var local = Local(position, key);
             var block = new Block { X = (byte)local.Item1, Y = (byte)local.Item2, Z = (byte)local.Item3,
-                Type = definition.BlockType, Health = definition.MaxHealth, Opaque = definition.Opaque, Surface = true };
+                Type = placedType, Health = definition.MaxHealth, Opaque = definition.Opaque, Surface = true };
             context.Blocks.Add(block);
             context.Entry(block).Property("ChunkId").CurrentValue = GetChunk(key).Id;
-            updates.Add(new(position.Item1, position.Item2, position.Item3, definition.BlockType, definition.MaxHealth));
+            updates.Add(new(position.Item1, position.Item2, position.Item3, placedType, definition.MaxHealth));
+            var belowPosition = (position.Item1, position.Item2 - 1, position.Item3);
+            var belowData = Find(belowPosition);
+            if (belowData.HasValue && registry.TryGetBlock(belowData.Value.Type, out var belowDefinition) &&
+                belowDefinition.CoveredReplacementType is { } replacementType)
+            {
+                if (!registry.TryGetBlock(replacementType, out var replacement))
+                    throw new InvalidOperationException($"Unknown covered block replacement {replacementType}.");
+                var belowChunk = GetChunk(ChunkOf(belowPosition));
+                if (belowChunk.Id == 0 && context.Entry(belowChunk).State == EntityState.Detached)
+                    context.Chunks.Add(belowChunk);
+                var below = FindTracked(belowPosition) ??
+                    throw new InvalidOperationException("Covered block was not found.");
+                below.Type = replacement.BlockType;
+                below.Health = replacement.MaxHealth;
+                below.Opaque = replacement.Opaque;
+                updates.Add(new(belowPosition.Item1, belowPosition.Item2, belowPosition.Item3, below.Type, below.Health));
+            }
         }
         context.SaveChanges();
         transaction.Commit();
+        if (spawnedDrops.Count > 0) itemDrops!.Publish(spawnedDrops);
         if (request.Action == BlockInteractionProtocol.Mine)
             player.LastMineTicks = player.LastMineTicks == 0 ? mineTicks :
                 Math.Max(mineTicks, player.LastMineTicks + mineInterval);
         if (request.Action == BlockInteractionProtocol.Place || updates[0].Health == 0)
         {
-            var changed = ChunkOf((updates[0].X, updates[0].Y, updates[0].Z));
-            invalidateGeometry(changed.Item1, changed.Item2, changed.Item3);
+            foreach (var changed in (request.Action == BlockInteractionProtocol.Place ? updates : updates.Take(1))
+                         .Select(update => ChunkOf((update.X, update.Y, update.Z))).Distinct())
+                invalidateGeometry(changed.Item1, changed.Item2, changed.Item3);
         }
         if (confirm != null)
             confirm(updates.Where((update, index) => index == 0 ||
@@ -435,13 +467,8 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
                     IsFluidAt((changedPosition.X + face.x, changedPosition.Y + 1, changedPosition.Z + face.z)));
             fluids.BlockChanged(changedPosition, nearFluid);
         }
-        bool collected = request.Action != BlockInteractionProtocol.Mine || droppedItem == null ||
-            inventory.Give(player.Player!.Username, new InventorySlot(droppedItem, 1), notifyOnline: false);
-        if (request.Action == BlockInteractionProtocol.Place || wornTool != null ||
-            (request.Action == BlockInteractionProtocol.Mine && droppedItem != null && collected))
+        if (request.Action == BlockInteractionProtocol.Place || wornTool != null)
             inventory.SendInitial(player);
-        if (!collected)
-            player.Stream.SendPacket(new(ChatProtocol.ServerMessage, System.Text.Encoding.UTF8.GetBytes("Inventory full; block was not collected.")));
     }
 
     private bool WasSent(NetworkPlayer player, (int, int, int) key) =>

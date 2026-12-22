@@ -28,6 +28,13 @@ sealed class WaterCheck(ModForge.Client.ModForge game, GameScene scene) : GameCo
     public override void Update(GameTime time)
     {
         if (scene.Player?.Physics == null) return;
+        ParticleProbe.Run(game, scene);
+        if (Environment.GetCommandLineArgs().Contains("--particles-only"))
+        {
+            Console.WriteLine("particle probe passed");
+            game.Exit();
+            return;
+        }
         SurfaceShadowProbe.Run(game, scene, time);
         var data = new ChunkData
         {

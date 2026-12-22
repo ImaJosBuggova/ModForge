@@ -19,7 +19,7 @@ public sealed class InventoryController : GUIElement
     private MouseState previousMouse;
     private InventoryState own;
     private InventoryState confirmed;
-    private readonly Queue<(int id, int source, int destination, InventorySlot sourceItem, InventorySlot destinationItem)> pendingMoves = new();
+    private readonly Queue<(int id, int source, int destination, InventorySlot sourceItem, InventorySlot destinationItem, int count)> pendingMoves = new();
     private int nextMoveId = 1;
     private double pendingAge;
     private bool predictionSuspended;
@@ -27,6 +27,7 @@ public sealed class InventoryController : GUIElement
     private int? pendingInspect;
     private int? selected;
     private InventorySlot selectedItem;
+    private int selectedCount;
     private int? pressedSlot;
     private bool suppressInput;
     private readonly Item[] slotItems = new Item[InventoryProtocol.SlotCount];
@@ -129,9 +130,13 @@ public sealed class InventoryController : GUIElement
         confirmed = state;
         var slots = (InventorySlot[])state.Slots.Clone();
         if (!predictionSuspended)
-            foreach (var (_, source, destination, sourceItem, destinationItem) in pendingMoves)
-                if (slots[source] == sourceItem && slots[destination] == destinationItem)
-                    (slots[source], slots[destination]) = (slots[destination], slots[source]);
+            foreach (var (_, source, destination, sourceItem, destinationItem, count) in pendingMoves)
+                if (slots[source] == sourceItem &&
+                    (destination == InventoryProtocol.Outside || slots[destination] == destinationItem))
+                {
+                    if (count == 0) (slots[source], slots[destination]) = (slots[destination], slots[source]);
+                    else InventoryProtocol.ApplyTransfer(slots, source, destination, count);
+                }
         own = state with { Slots = slots };
         if (selected is int selectedSlot && own.Slots[selectedSlot] != selectedItem)
         {
@@ -188,6 +193,7 @@ public sealed class InventoryController : GUIElement
             bool escape = keyboard.IsKeyDown(Keys.Escape) && previousKeyboard.IsKeyUp(Keys.Escape);
             bool pressed = mouse.LeftButton == ButtonState.Pressed && previousMouse.LeftButton == ButtonState.Released;
             bool released = mouse.LeftButton == ButtonState.Released && previousMouse.LeftButton == ButtonState.Pressed;
+            bool rightPressed = mouse.RightButton == ButtonState.Pressed && previousMouse.RightButton == ButtonState.Released;
             if (IsOpen && (scene.Player.IsDead || scene.IsMenuOpen || tab || escape)) Close();
             else if (!IsOpen && scene.HasInitialState && !scene.Player.IsDead && !scene.IsMenuOpen && scene.Chat?.BlocksGameplay != true)
             {
@@ -225,6 +231,24 @@ public sealed class InventoryController : GUIElement
                     }
                 }
             }
+            else if (IsOpen && rightPressed && viewed?.ReadOnly == false && !predictionSuspended)
+            {
+                int slot = SlotAt(mouse.Position);
+                if (slot >= 0 && selected is int from && slot != from)
+                    Transfer(from, slot, 1);
+                else if (selected is int source && slot == source)
+                {
+                    if (--selectedCount == 0) { selected = null; selectedItem = null; }
+                }
+                else if (selected is int dropped && slot < 0 && !InventoryBounds.Contains(mouse.Position))
+                    Transfer(dropped, InventoryProtocol.Outside, 1);
+                else if (slot >= 0 && selected == null && viewed.Slots[slot] is { } item)
+                {
+                    selected = slot;
+                    selectedItem = item;
+                    selectedCount = (item.Count + 1) / 2;
+                }
+            }
             else if (IsOpen && pressed && viewed?.ReadOnly == false && !predictionSuspended)
             {
                 int slot = SlotAt(mouse.Position);
@@ -234,17 +258,32 @@ public sealed class InventoryController : GUIElement
                     if (selected is int source)
                     {
                         if (source != slot)
-                            Move(source, slot);
+                        {
+                            if (selectedCount == selectedItem.Count &&
+                                (viewed.Slots[slot] == null || viewed.Slots[slot].ItemId != selectedItem.ItemId))
+                                Move(source, slot);
+                            else Transfer(source, slot, Math.Min(selectedCount,
+                                InventoryProtocol.MaxStack - (viewed.Slots[slot]?.Count ?? 0)));
+                        }
                         else { selected = null; selectedItem = null; }
                     }
-                    else if (viewed.Slots[slot] is { } item) { selected = slot; selectedItem = item; }
+                    else if (viewed.Slots[slot] is { } item) { selected = slot; selectedItem = item; selectedCount = item.Count; }
                 }
                 else { selected = null; selectedItem = null; }
             }
             else if (IsOpen && released && selected is int source && pressedSlot == source && !predictionSuspended)
             {
                 int destination = SlotAt(mouse.Position);
-                if (destination >= 0 && destination != source) Move(source, destination);
+                if (destination >= 0 && destination != source)
+                {
+                    if (selectedCount == selectedItem.Count &&
+                        (viewed.Slots[destination] == null || viewed.Slots[destination].ItemId != selectedItem.ItemId))
+                        Move(source, destination);
+                    else Transfer(source, destination, Math.Min(selectedCount,
+                        InventoryProtocol.MaxStack - (viewed.Slots[destination]?.Count ?? 0)));
+                }
+                else if (destination < 0 && !InventoryBounds.Contains(mouse.Position))
+                    Transfer(source, InventoryProtocol.Outside, selectedCount);
                 pressedSlot = null;
             }
         }
@@ -265,7 +304,7 @@ public sealed class InventoryController : GUIElement
             if (Client.TrySend(new NetworkPacket(InventoryProtocol.PredictedOperationCode,
                 InventoryProtocol.PredictedSwap(id, (byte)source, (byte)destination, own))))
             {
-                pendingMoves.Enqueue((id, source, destination, own.Slots[source], own.Slots[destination]));
+                pendingMoves.Enqueue((id, source, destination, own.Slots[source], own.Slots[destination], 0));
                 ApplyState(confirmed);
             }
             else Console.WriteLine("Could not send inventory operation.");
@@ -273,6 +312,35 @@ public sealed class InventoryController : GUIElement
         selected = null;
         selectedItem = null;
         pressedSlot = null;
+    }
+
+    private void Transfer(int source, int destination, int count)
+    {
+        if (count <= 0 || count > selectedCount || pendingMoves.Count >= 128) return;
+        var sourceItem = own.Slots[source];
+        var destinationItem = destination == InventoryProtocol.Outside ? null : own.Slots[destination];
+        var preview = (InventorySlot[])own.Slots.Clone();
+        if (!InventoryProtocol.ApplyTransfer(preview, source, destination, count)) return;
+        int id = nextMoveId;
+        nextMoveId = id == int.MaxValue ? 1 : id + 1;
+        if (!Client.TrySend(new NetworkPacket(InventoryProtocol.PredictedOperationCode,
+            InventoryProtocol.PredictedTransfer(id, (byte)source, (byte)destination, count, own))))
+        {
+            Console.Error.WriteLine("Could not send inventory transfer.");
+            return;
+        }
+        pendingMoves.Enqueue((id, source, destination, sourceItem, destinationItem, count));
+        int remaining = selectedCount - count;
+        selected = null;
+        selectedItem = null;
+        pressedSlot = null;
+        ApplyState(confirmed);
+        if (remaining > 0 && own.Slots[source] is { } updated)
+        {
+            selected = source;
+            selectedItem = updated;
+            selectedCount = remaining;
+        }
     }
 
     public void SleeperRemoved(int playerId)
@@ -363,6 +431,18 @@ public sealed class InventoryController : GUIElement
         return -1;
     }
 
+    private Rectangle InventoryBounds
+    {
+        get
+        {
+            var top = TabsBounds;
+            var first = SlotBounds(0);
+            var last = SlotBounds(29);
+            return new Rectangle(first.X - 8, Math.Max(0, top.Y - 8),
+                last.Right - first.X + 16, last.Bottom - Math.Max(0, top.Y - 8) + 32);
+        }
+    }
+
     public override void Draw(GameTime gameTime)
     {
         if (!IsOpen || viewed == null) return;
@@ -409,7 +489,8 @@ public sealed class InventoryController : GUIElement
             DrawBackground(batch, bounds);
             DrawBorder(batch, bounds);
             if (viewed.Slots[slot] is not { } entry) continue;
-            if (slot == selected) continue;
+            if (slot == selected && selectedCount >= entry.Count) continue;
+            if (slot == selected) entry = entry with { Count = entry.Count - selectedCount };
             var inner = new Rectangle(bounds.X + 3, bounds.Y + 3, Math.Max(1, bounds.Width - 6), Math.Max(1, bounds.Height - 6));
             var item = slotItems[slot];
             bool found = item != null;
@@ -435,8 +516,8 @@ public sealed class InventoryController : GUIElement
                 batch.Draw(texture, cursor, slotItems[picked]?.Color ?? Color.DarkSlateGray);
                 DrawFitted(slotItems[picked]?.Icon ?? "?", new Vector2(cursor.X + 4, cursor.Y + 4), cursor.Width - 8, Color.White);
             }
-            if (pickedItem.Count > 1)
-                DrawFitted(pickedItem.Count.ToString(), new Vector2(cursor.X + 4, cursor.Bottom - 20), cursor.Width - 8, Color.White);
+            if (selectedCount > 1)
+                DrawFitted(selectedCount.ToString(), new Vector2(cursor.X + 4, cursor.Bottom - 20), cursor.Width - 8, Color.White);
             DrawDurability(batch, texture, cursor, pickedItem, slotItems[picked]);
         }
         if (hovered >= 0 && viewed.Slots[hovered] is { } hoveredItem)

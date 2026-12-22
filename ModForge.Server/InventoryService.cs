@@ -11,11 +11,12 @@ namespace ModForge.Server;
 public sealed class InventoryService(DbFactory dbFactory, WorldGeometry geometry, BlockRegistry? registry = null)
 {
     public event Action<NetworkPlayer>? InventoryChanged;
+    public ItemDropService? ItemDrops { private get; set; }
     private static readonly InventorySlot[] StarterItems =
     [
         new("base:survey", 1), new("base:clock", 1), new("base:signal", 1),
         new(CombatProtocol.Sword, 1), new(CombatProtocol.Bow, 1), new(CombatProtocol.Arrow, 20),
-        new("base:dirt", 20), new("base:shovel", 1), new("base:axe", 1)
+        new("base:dirt", 20), new("base:shovel", 1), new("base:axe", 1), new("base:pickaxe", 1)
     ];
 
     public void SendInitial(NetworkPlayer player)
@@ -27,7 +28,13 @@ public sealed class InventoryService(DbFactory dbFactory, WorldGeometry geometry
         }
     }
 
-    public bool Give(string username, InventorySlot item, bool notifyOnline = true)
+    public bool Give(string username, InventorySlot item, bool notifyOnline = true) =>
+        GiveCore(username, item, notifyOnline, null);
+
+    internal bool CollectDrop(string username, InventorySlot item, long dropId) =>
+        GiveCore(username, item, true, dropId);
+
+    private bool GiveCore(string username, InventorySlot item, bool notifyOnline, long? dropId)
     {
         if (string.IsNullOrWhiteSpace(username) || !InventoryProtocol.IsValidItem(item)) return false;
         bool durable = registry?.TryGetDurableItem(item.ItemId, out _) == true || item.Durability != null;
@@ -64,6 +71,12 @@ public sealed class InventoryService(DbFactory dbFactory, WorldGeometry geometry
                 remaining -= added;
             }
             if (remaining > 0) return false;
+            if (dropId.HasValue)
+            {
+                using var remove = Command(connection, transaction, "DELETE FROM WorldItemDrops WHERE Id = @id");
+                Add(remove, "@id", dropId.Value);
+                if (remove.ExecuteNonQuery() != 1) return false;
+            }
             using (var delete = Command(connection, transaction, "DELETE FROM InventorySlots WHERE PlayerId = @player"))
             {
                 Add(delete, "@player", playerId);
@@ -244,6 +257,18 @@ public sealed class InventoryService(DbFactory dbFactory, WorldGeometry geometry
                 player.Stats.Get<int>("Health").Value > 0;
             if (packet.Code == InventoryProtocol.PredictedOperationCode)
             {
+                if (packet.Data.Length > 0 && packet.Data[0] is InventoryProtocol.Transfer or InventoryProtocol.Drop)
+                {
+                    if (!InventoryProtocol.TryReadPredictedTransfer(packet.Data, out int transferId, out byte from,
+                        out byte to, out int count, out var transferExpected) || transferExpected!.PlayerId != player.Player.Id)
+                    {
+                        Console.Error.WriteLine("Invalid predicted inventory transfer.");
+                        return true;
+                    }
+                    if (canInteract) TransferSlots(player, from, to, count, transferExpected);
+                    Send(player, Load(player.Player.Id, false), transferId);
+                    return true;
+                }
                 if (!InventoryProtocol.TryReadPredictedSwap(packet.Data, out int requestId, out byte source,
                     out byte destination, out var expected) || expected!.PlayerId != player.Player.Id)
                 {
@@ -270,6 +295,44 @@ public sealed class InventoryService(DbFactory dbFactory, WorldGeometry geometry
             }
         }
         return true;
+    }
+
+    private void TransferSlots(NetworkPlayer player, int source, int destination, int count, InventoryState expected)
+    {
+        using var context = dbFactory.CreateDbContext();
+        var connection = context.Database.GetDbConnection();
+        connection.Open();
+        using var transaction = connection.BeginTransaction();
+        int playerId = player.Player!.Id;
+        EnsureInitialized(connection, transaction, playerId);
+        var slots = ReadSlots(connection, transaction, playerId);
+        if (slots[source] != expected.Slots[source] ||
+            (destination != InventoryProtocol.Outside && slots[destination] != expected.Slots[destination])) return;
+        var item = slots[source];
+        if (item == null || !InventoryProtocol.ApplyTransfer(slots, source, destination, count) ||
+            (destination != InventoryProtocol.Outside && !FitsSlot(destination, slots[destination]))) return;
+        List<(ItemDropStateData state, long created)>? dropped = null;
+        if (destination == InventoryProtocol.Outside)
+        {
+            if (ItemDrops == null) return;
+            var transform = player.Transform;
+            var position = new Vector3(transform.PositionX, transform.PositionY + 1f, transform.PositionZ);
+            dropped = ItemDrops.Insert(connection, transaction, position, [item with { Count = count }]);
+            if (dropped.Count != 1) throw new InvalidOperationException("Failed to create inventory drop.");
+        }
+        using (var delete = Command(connection, transaction,
+            "DELETE FROM InventorySlots WHERE PlayerId = @player AND Slot IN (@source, @destination)"))
+        {
+            Add(delete, "@player", playerId);
+            Add(delete, "@source", source);
+            Add(delete, "@destination", destination);
+            delete.ExecuteNonQuery();
+        }
+        if (slots[source] != null) InsertSlot(connection, transaction, playerId, source, slots[source]!);
+        if (destination != InventoryProtocol.Outside && slots[destination] != null)
+            InsertSlot(connection, transaction, playerId, destination, slots[destination]!);
+        transaction.Commit();
+        if (dropped != null) ItemDrops!.Publish(dropped);
     }
 
     private bool CanInspect(NetworkPlayer observer, int id)

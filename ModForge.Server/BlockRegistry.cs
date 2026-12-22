@@ -1,14 +1,19 @@
 using System.Reflection;
+using System.Numerics;
 using ModForge.Core;
 using ModForge.Core.Network;
 
 namespace ModForge.Server;
 
-public enum BlockMiningCategory { Default, Loose, Wood }
+public enum BlockMiningCategory { Default, Loose, Wood, Stone }
 
 public sealed record BlockDefinition(string ItemId, string BlockType, int MaxHealth = 20, bool Opaque = true,
     BlockMiningCategory MiningCategory = BlockMiningCategory.Default, bool Solid = true,
-    IReadOnlyList<string>? FlowBlockTypes = null, bool Cutout = false);
+    IReadOnlyList<string>? FlowBlockTypes = null, bool Cutout = false,
+    Func<Random, IReadOnlyList<InventorySlot>>? Loot = null,
+    IReadOnlyList<string?>? PlacementTypes = null,
+    Func<string, (Vector3 min, Vector3 max)>? Bounds = null,
+    string? CoveredReplacementType = null);
 
 public abstract class ModBlock
 {
@@ -20,6 +25,10 @@ public abstract class ModBlock
     public virtual bool Cutout => false;
     public virtual IReadOnlyList<string>? FlowBlockTypes => null;
     public virtual BlockMiningCategory MiningCategory => BlockMiningCategory.Default;
+    public virtual IReadOnlyList<InventorySlot> GetDrops(Random random) => [new(ItemId, 1)];
+    public virtual IReadOnlyList<string?>? PlacementTypes => null;
+    public virtual string? CoveredReplacementType => null;
+    public virtual (Vector3 min, Vector3 max) GetBounds(string blockType) => (new(-0.5f), new(0.5f));
 }
 
 public abstract class ModFluid : ModBlock
@@ -71,6 +80,11 @@ public sealed class BlockRegistry
         if (!InventoryProtocol.IsValidItem(new(definition.ItemId, 1)) ||
             !BlockInteractionProtocol.IsValidBlockType(definition.BlockType) || definition.MaxHealth <= 0 ||
             !Enum.IsDefined(definition.MiningCategory) || fluids.ContainsKey(definition.BlockType) ||
+            (definition.CoveredReplacementType != null &&
+             !BlockInteractionProtocol.IsValidBlockType(definition.CoveredReplacementType)) ||
+            (definition.PlacementTypes != null &&
+             (definition.PlacementTypes.Count != 6 ||
+              definition.PlacementTypes.Any(type => type != null && !BlockInteractionProtocol.IsValidBlockType(type)))) ||
             (definition.FlowBlockTypes != null &&
              (definition.Solid || definition.FlowBlockTypes.Count == 0 ||
               definition.FlowBlockTypes.Any(type => !BlockInteractionProtocol.IsValidBlockType(type)) ||
@@ -82,7 +96,14 @@ public sealed class BlockRegistry
         if (!items.TryAdd(definition.ItemId, definition))
             throw new ArgumentException("Duplicate block item ID.", nameof(definition));
         blocks.TryAdd(NormalizeLegacyBlockType(definition.BlockType), definition);
-        if (definition.Cutout) cutoutTypes = cutoutTypes.Append(definition.BlockType).ToArray();
+        if (definition.PlacementTypes != null)
+            foreach (var type in definition.PlacementTypes.Where(type => type != null).Distinct(StringComparer.Ordinal))
+                if (!blocks.TryAdd(NormalizeLegacyBlockType(type!), definition) &&
+                    !ReferenceEquals(blocks[NormalizeLegacyBlockType(type!)], definition))
+                    throw new ArgumentException("Duplicate placement block type.", nameof(definition));
+        if (definition.Cutout)
+            cutoutTypes = cutoutTypes.Concat((definition.PlacementTypes ?? []).Where(type => type != null)
+                .Select(type => type!)).Append(definition.BlockType).Distinct(StringComparer.Ordinal).ToArray();
         if (definition.FlowBlockTypes != null)
         {
             fluids.TryAdd(definition.BlockType, (definition, 0));
@@ -178,7 +199,8 @@ public sealed class BlockRegistry
                     {
                         var block = (ModBlock)Activator.CreateInstance(type)!;
                         registry.Register(new(block.ItemId, block.BlockType, block.MaxHealth, block.Opaque,
-                            block.MiningCategory, block.Solid, block.FlowBlockTypes, block.Cutout));
+                            block.MiningCategory, block.Solid, block.FlowBlockTypes, block.Cutout, block.GetDrops,
+                            block.PlacementTypes, block.GetBounds, block.CoveredReplacementType));
                     }
                     if (typeof(ModEquipmentItem).IsAssignableFrom(type))
                         registry.RegisterEquipmentItem((ModEquipmentItem)Activator.CreateInstance(type)!);

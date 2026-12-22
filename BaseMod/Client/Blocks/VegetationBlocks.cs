@@ -4,9 +4,10 @@ using ModForge.Client.Blocks;
 
 namespace BaseMod.Client;
 
-public abstract class PlantBlock<T>(GameObject parent) : TexturedBlock<T>(parent), ICrossedPlantBlock
+public abstract class PlantBlock<T> : TexturedBlock<T>, ICrossedPlantBlock
     where T : PlantBlock<T>
 {
+    protected PlantBlock(GameObject parent) : base(parent) => SetMaxHealth(1);
     protected override Color FallbackColor => Color.Green;
     public override bool IsSolid => false;
     public override bool IsTransparent => true;

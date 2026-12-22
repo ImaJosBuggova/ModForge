@@ -18,9 +18,17 @@ public class GameSettings
     public const float MaxSensitivity = 0.01f;
     public const string DefaultUsername = "Player";
     public const int MaxUsernameLength = 24;
+    public const int DefaultLightDistance = 3;
+    public const int MaxLightDistance = 20;
 
     public float MouseSensitivity { get; set; } = DefaultSensitivity;
     public int RenderDistance { get; set; } = WorldSettings.MinRenderDistance;
+    private int lightDistance = DefaultLightDistance;
+    public int LightDistance
+    {
+        get => lightDistance;
+        set => lightDistance = Math.Clamp(value, 0, MaxLightDistance);
+    }
     public bool VSync { get; set; } = true;
     private bool ambientOcclusion = true;
     public bool AmbientOcclusion

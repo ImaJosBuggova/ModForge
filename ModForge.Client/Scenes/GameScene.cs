@@ -28,12 +28,16 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
     internal SunShadowRenderer SunShadows { get; private set; }
     private FirstPersonHand hand;
     public ItemRenderer ItemRenderer { get; private set; }
+    public ParticleSystem Particles { get; private set; }
     private ArrowEffects arrowEffects;
     private int nextShotId;
     public BlockInteractionController.BlockPredictions BlockPredictions { get; private set; }
     private FluidPrediction fluidPrediction;
+    private ClientLighting lighting;
+    private float meshDaylight = -1f;
     public PlayerVisualFeedback VisualFeedback { get; } = new();
     public EntityManager Entities { get; private set; }
+    public ItemDropTracker ItemDrops { get; } = new();
     private int sentRenderDistance;
     public WorldTimeTracker WorldTime { get; } = new();
     public BoundingFrustum ViewFrustum { get; } = new(Matrix.Identity);
@@ -60,6 +64,8 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
     private double miningTimer;
     private int currentRenderDistance;
     private (int x, int y, int z)? currentChunk;
+    private (int x, int y, int z)? lightCenter;
+    private int lightRadius = -1;
     public bool HasInitialState { get; private set; }
 
     public override void Initialize()
@@ -77,10 +83,16 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
         ItemRenderer.WarmIcons();
         Inventory = new InventoryController(this);
         BlockPredictions = new BlockInteractionController.BlockPredictions(this);
+        lighting = new ClientLighting(this);
+        Particles = new ParticleSystem(this) { DrawOrder = 1 };
+        Add(Particles);
         fluidPrediction = new FluidPrediction(this);
         Add(Inventory);
         SleepingPlayers = new SleepingPlayerManager(this) { RequestInspect = Inventory.RequestInspect };
         Entities = new EntityManager(this);
+        var itemDropRenderer = new ItemDropRenderer(this, ItemDrops);
+        Add(itemDropRenderer);
+        SunShadows.DrawExtra = itemDropRenderer.DrawShadow;
         PlayerHUD = new PlayerHUD(this) { DrawOrder = 3, UpdateOrder = -5 };
         InputManager.UpdateOrder = -20;
         Game.Components.Add(InputManager);
@@ -110,6 +122,11 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
     {
         if (!ReferenceEquals(Game.Scene, this)) return;
         WorldTime.Update(gameTime.ElapsedGameTime.TotalSeconds);
+        if (Math.Abs(WorldLight - meshDaylight) >= 0.05f)
+        {
+            meshDaylight = WorldLight;
+            foreach (var chunk in chunks.Values) chunk.InvalidateLighting();
+        }
         VisualFeedback.Update((float)gameTime.ElapsedGameTime.TotalSeconds);
         BlockPredictions.Update(gameTime.ElapsedGameTime.TotalSeconds);
         fluidPrediction.Update(gameTime.ElapsedGameTime.TotalSeconds);
@@ -119,7 +136,7 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
             if (WorldTime.Process(packet)) continue;
             if (Weather.Process(packet)) continue;
             if (arrowEffects.Process(packet)) continue;
-            if (VisualFeedback.Process(packet, players) || Entities.Process(packet)) continue;
+            if (VisualFeedback.Process(packet, players) || Entities.Process(packet) || ItemDrops.Process(packet)) continue;
             if (Inventory.Process(packet) || SleepingPlayers.Process(packet)) continue;
             if (BlockPredictions.Process(packet)) continue;
             if (BlockInteractionController.Process(packet, BlockPredictions.ApplyServer)) continue;
@@ -370,11 +387,31 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
         return chunks.TryGetValue(key, out var chunk) ? chunk.IsInitialized : loadedChunks.Contains(key);
     }
 
+    internal Color LightAt(Color tint, Vector3 position) =>
+        LightSampleAt(tint, position).Illumination;
+
+    internal ClientLighting.Sample LightSampleAt(Color tint, Vector3 position) =>
+        lighting == null ? new(tint, Vector3.Zero, Vector3.Zero, 0f, 1f) :
+        IsLightChunk(ChunkPosition(position), lightCenter, lightRadius)
+            ? lighting.IlluminateSample(tint, position, WorldLight)
+            : new(new Color(tint.ToVector3() * WorldLight) { A = tint.A }, Vector3.Zero, Vector3.Zero, 0f, 1f);
+
+    private static bool IsLightChunk((int x, int y, int z) chunk, (int x, int y, int z)? center, int radius) =>
+        !center.HasValue || (Math.Abs((long)chunk.x - center.Value.x) <= radius &&
+        Math.Abs((long)chunk.y - center.Value.y) <= radius &&
+        Math.Abs((long)chunk.z - center.Value.z) <= radius);
+
     internal void ChunkContentsChanged(Chunk chunk)
     {
         var key = ChunkPosition(chunk.Octree.Bounds.Min);
         if (!chunks.TryGetValue(key, out var current) || !ReferenceEquals(chunk, current)) return;
-        if (chunk.IsInitialized) fluidPrediction?.Activate(chunk);
+        if (chunk.IsInitialized)
+        {
+            fluidPrediction?.Activate(chunk);
+            foreach (var block in chunk.OfType<Blocks.Block>()) lighting?.Add(block);
+            foreach (var emitter in chunk.OfType<IParticleEmitter>()) Particles?.AddEmitter(emitter);
+            InvalidateLighting(chunk.Octree.Bounds.Min);
+        }
         for (int dx = -1; dx <= 1; dx++)
         for (int dy = -1; dy <= 1; dy++)
         for (int dz = -1; dz <= 1; dz++)
@@ -385,10 +422,15 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
         }
     }
 
-    internal void ChunkBlockChanged(Chunk chunk, (int x, int y, int z) position)
+    internal void ChunkBlockChanged(Chunk chunk, (int x, int y, int z) position, Blocks.Block removed, Blocks.Block added)
     {
         var key = ChunkPosition(chunk.Octree.Bounds.Min);
         if (!chunks.TryGetValue(key, out var current) || !ReferenceEquals(chunk, current)) return;
+        if (removed != null) lighting?.Remove(removed);
+        if (added != null) lighting?.Add(added);
+        if (removed is IParticleEmitter removedEmitter) Particles?.RemoveEmitter(removedEmitter);
+        if (added is IParticleEmitter addedEmitter) Particles?.AddEmitter(addedEmitter);
+        InvalidateLighting(new Vector3(position.x, position.y, position.z));
         for (int dx = -1; dx <= 1; dx++)
         for (int dy = -1; dy <= 1; dy++)
         for (int dz = -1; dz <= 1; dz++)
@@ -400,6 +442,18 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
             else if (chunks.TryGetValue(neighborKey, out var neighbor))
                 neighbor.InvalidatePosition(affected);
         }
+
+    }
+
+    private void InvalidateLighting(Vector3 position)
+    {
+        var key = ChunkPosition(position);
+        lighting?.InvalidateSky(key);
+        foreach (var (otherKey, other) in chunks)
+            if (IsLightChunk(otherKey, lightCenter, lightRadius) &&
+                Math.Abs(otherKey.x - key.x) <= 1 && Math.Abs(otherKey.z - key.z) <= 1 &&
+                otherKey.y <= key.y + 1)
+                other.InvalidateLighting();
     }
 
     private RemotePlayer TargetPlayer(float range)
@@ -484,6 +538,16 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
         if (double.IsFinite(elapsedSeconds) && elapsedSeconds > 0) chunkClock += elapsedSeconds;
         var position = Player.Position;
         var center = ChunkPosition(position);
+        int newLightRadius = GameSettings.Current.LightDistance;
+        if (lightCenter != center || lightRadius != newLightRadius)
+        {
+            foreach (var (key, chunk) in chunks)
+                if (IsLightChunk(key, lightCenter, lightRadius) != IsLightChunk(key, center, newLightRadius))
+                    chunk.InvalidateLighting();
+            lightCenter = center;
+            lightRadius = newLightRadius;
+            lighting.TrimSky(center, newLightRadius);
+        }
         int radius = Math.Clamp(GameSettings.Current.RenderDistance, WorldSettings.MinRenderDistance, WorldSettings.MaxRenderDistance);
         bool InRange((int x, int y, int z) p) =>
             Math.Abs((long)p.x - center.Item1) <= radius &&
@@ -503,9 +567,12 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
                 fluidPrediction.ForgetChunk(key);
                 if (chunks.TryGetValue(key, out var chunk))
                 {
-                    ChunkContentsChanged(chunk);
+                    foreach (var block in chunk.OfType<Blocks.Block>()) lighting.Remove(block);
+                    foreach (var emitter in chunk.OfType<IParticleEmitter>()) Particles?.RemoveEmitter(emitter);
                     Remove(chunk);
                     chunks.Remove(key);
+                    InvalidateLighting(new Vector3(key.x * WorldSettings.ChunkSize,
+                        key.y * WorldSettings.ChunkSize, key.z * WorldSettings.ChunkSize));
                 }
             }
             requestedChunks.RemoveWhere(key => !InRange(key));

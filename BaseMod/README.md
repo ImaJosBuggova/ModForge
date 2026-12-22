@@ -61,13 +61,13 @@ biome at each location, including in worlds using another generator.
 ## Items
 
 The Base client plugin supplies a survey tool, world clock, position signal,
-sword, shovel, axe, bow and arrows. New inventories include a sword, shovel,
-axe, bow and 20 arrows; operators can use `/give base:sword`, `/give base:shovel`,
-`/give base:axe`, `/give base:bow` and `/give base:arrow 20` in existing worlds.
+sword, shovel, axe, pickaxe, bow, arrows and seeds. Operators can use
+`/give base:pickaxe` and `/give base:seeds` in existing worlds.
 The shovel removes four block health per hit from grass, dirt, sand and gravel,
 and one from other blocks. The axe removes four block health per hit from logs
-and planks. Both use the normal block health and mining cooldown. Each accepted
-mining hit wears the equipped tool by one; it breaks at zero. A successful
+and planks; the pickaxe removes four from stone, cobblestone, bricks, granite,
+andesite, sandstone and iron blocks. They use the normal mining cooldown. Each
+accepted mining hit wears the equipped tool by one; it breaks at zero. A successful
 sword melee hit also costs one durability and breaks the sword at zero.
 Left-click attacks or fires the selected bow. Right-click
 with an empty slot heals a nearby player. Bow hits are server-validated and
@@ -104,13 +104,28 @@ duplicate IDs are skipped. `IItemProvider` and `ItemRegistry` were removed.
 An operator can put an item into inventory with `/give example:my_item` or
 `/give <player name> example:my_item 2`. The inventory and HUD render the
 item's 3D `Model` or its block model, with a text fallback.
+Held and dropped batched blocks and their icons reuse terrain face textures,
+plant geometry, and `ICustomChunkBlock` geometry, including cutout transparency.
+Held and dropped opaque or cutout blocks use the terrain shader and its normal and
+specular maps. Held and dropped item models also receive local lighting; transparent
+blocks use the terrain's simpler transparent-material path.
+Mods can set `ItemPart.Texture` to use a texture on a model part and register its
+normal and specular maps through `NormalMaps` and `SpecularMaps`.
 `Use` runs on the client game thread with the current scene and is called only
 while gameplay is active. `ItemActions.SendChat` sends ordinary non-command chat
 through the existing server protocol. Mods are trusted code, not sandboxed.
 
 Inventory slots, counts and remaining durability are server-authoritative and
 persist with the world; players can swap their own slots and use registered
-equipment. The use
+equipment. Right-click a stack to select half, then right-click another slot
+to place one item; left-click places or merges the selection. Drag the selection
+outside the inventory to drop it, or right-click outside to drop one.
+Mined blocks and dropped inventory items fall under gravity, can be picked up
+by approaching them, and despawn after three minutes. Breaking short grass
+drops seeds; flowers break in one hit and drop themselves. Grass blocks drop dirt
+and become dirt when a block is placed above them. Server mods can specify
+`ModBlock.CoveredReplacementType` for this behavior. Torch subclasses can override
+`LightColor`, `LightRadius` and `LightIntensity`. The use
 callback cannot make a server-authoritative change to health, combat, or blocks.
 Existing attacks remain independent of the selected item. Client-side world
 changes or forged packets are not authoritative item behavior.
@@ -125,7 +140,7 @@ The inventory's Crafting tab lists recipes with enough ingredients and output
 space. The server checks and applies each recipe after its timer; disconnecting
 before completion cancels the craft. One log makes four planks, and two planks
 make four sticks. Swords use one stick and two stone; shovels use two sticks
-and one stone; axes use two sticks and three stone. Three sticks make a bow,
+and one stone; axes and pickaxes use two sticks and three stone. Three sticks make a bow,
 and one stick plus one stone make four arrows.
 
 Server mods add a public parameterless subclass of `ModForge.Server.Recipe`.
@@ -152,3 +167,19 @@ gameplay-specific wear must be implemented server-side.
 Both client and server mods must be installed. Existing Base dirt, grass, and stone definitions follow this pattern. Additional
 Base block item IDs are derived from their distinct client class names in the
 `base` namespace.
+
+## Particles
+
+Client mods can call `scene.Particles.Spawn(...)` from blocks, items or other
+game objects. A `ModForge.Client.Rendering.Particle` defines position,
+velocity, acceleration, lifetime, start/end sizes and colors, an optional
+texture, and an optional pixel source rectangle. Spawn returns `false` when the
+16,384-particle limit is reached. The CPU simulates particles and the built-in
+MonoGame shader draws billboard batches grouped by texture.
+
+Blocks can implement `IParticleEmitter` to emit continuously; chunk loading,
+removal and unloading register and unregister them automatically. Other objects
+can use `AddEmitter` and `RemoveEmitter` explicitly. Emitters outside 48 blocks
+of the camera are suspended. Override `Block.EmitBreakParticles` for custom
+break effects; the default emits fragments from the block texture. Base's torch
+uses an emitter at its flame offset.

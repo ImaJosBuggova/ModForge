@@ -21,6 +21,7 @@ public class Chunk : GameObject
     private readonly Dictionary<(int x, int y, int z), Block> blocksByPosition = new();
     private ChunkMesh mesh;
     private bool initialized;
+    private bool lightingRegistered;
     private int transparentBlocks;
     private int shadowCasters;
     private readonly Queue<BlockInteractionUpdate> pendingUpdates = new();
@@ -31,6 +32,7 @@ public class Chunk : GameObject
     internal Block GetBlock((int x, int y, int z) position) => blocksByPosition.GetValueOrDefault(position);
     internal void InvalidateBoundary(int dx, int dy, int dz) => mesh?.InvalidateBoundary(dx, dy, dz);
     internal void InvalidatePosition((int x, int y, int z) position) => mesh?.InvalidatePosition(position);
+    internal void InvalidateLighting() => mesh?.InvalidateLighting();
 
     public Chunk(GameObject parent, byte[] data) : this(parent, Deserialize(data)) { }
 
@@ -84,8 +86,9 @@ public class Chunk : GameObject
         nextBlock = 0;
         initialized = true;
         while (pendingUpdates.TryDequeue(out var update)) ApplyUpdateCore(update);
-        RebuildMesh();
         if (Parent is GameScene scene) scene.ChunkContentsChanged(this);
+        lightingRegistered = true;
+        RebuildMesh();
         Enabled = false;
         base.Update(gameTime);
     }
@@ -114,6 +117,7 @@ public class Chunk : GameObject
         }
         bool meshChanged = false;
         Block added = null;
+        Block addedBlock = null;
         if (existing != null)
         {
             meshChanged = IsBatched(existing);
@@ -134,11 +138,13 @@ public class Chunk : GameObject
             if (batched) TrackRenderType(block, 1);
             blocksByPosition[key] = block;
             Octree.Insert(block);
+            addedBlock = block;
             meshChanged |= batched;
             if (batched) added = block;
         }
         if (meshChanged) mesh?.ApplyChange(existing != null && IsBatched(existing) ? existing : null, added);
-        if (Parent is GameScene scene) scene.ChunkBlockChanged(this, key);
+        if (Parent is GameScene scene) scene.ChunkBlockChanged(this, key,
+            lightingRegistered ? existing : null, lightingRegistered ? addedBlock : null);
         return meshChanged;
     }
 

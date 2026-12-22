@@ -8,5 +8,7 @@
   <ItemGroup>
     <ProjectReference Include="../../ModForge.Client/ModForge.Client.csproj" AdditionalProperties="BuildBaseMods=false;BuildLocalServer=false" />
     <Reference Include="Base.Client" HintPath="../../ModForge.Client/bin/$(Configuration)/net10.0/Mods/Base/Base.Client.dll" />
+    <Content Include="../../BaseMod/Client/Assets/Textures/Blocks/torch.png"
+             Link="Assets/Textures/Blocks/torch.png" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

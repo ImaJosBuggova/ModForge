@@ -55,6 +55,8 @@ struct VertexInput
     float4 Position : POSITION0;
     float4 Color : COLOR0;
     float2 TexCoord : TEXCOORD0;
+    float4 LocalLightPositionRadius : TEXCOORD1;
+    float4 LocalLightColorSky : TEXCOORD2;
 };
 struct VertexOutput
 {
@@ -64,6 +66,8 @@ struct VertexOutput
     float4 LightPosition : TEXCOORD1;
     float3 WorldPosition : TEXCOORD2;
     float3 SunDirection : TEXCOORD3;
+    float4 LocalLightDirectionRadius : TEXCOORD4;
+    float4 LocalLightColorSky : TEXCOORD5;
 };
 
 VertexOutput MainVertex(VertexInput input)
@@ -74,6 +78,9 @@ VertexOutput MainVertex(VertexInput input)
     output.Color = input.Color;
     output.TexCoord = input.TexCoord;
     output.WorldPosition = input.Position.xyz;
+    output.LocalLightDirectionRadius = float4(input.LocalLightPositionRadius.xyz - input.Position.xyz,
+        input.LocalLightPositionRadius.w);
+    output.LocalLightColorSky = input.LocalLightColorSky;
     // Orthographic light depth grows away from the sun, so its world gradient points opposite to it.
     output.SunDirection = -normalize(float3(
         mul(float4(1, 0, 0, 0), LightViewProjection).z,
@@ -133,7 +140,7 @@ float3 SurfaceNormal(float3 position, float2 texCoord)
 }
 
 // Metallic-roughness Cook-Torrance BRDF, with Schlick Fresnel and GGX masking.
-float3 SunBrdf(float3 albedo, float3 normal, float3 view, float3 sun, float3 material)
+float3 SurfaceBrdf(float3 albedo, float3 normal, float3 view, float3 sun, float3 material, float diffuseAmount)
 {
     float roughness = clamp(material.r, 0.1, 1.0);
     float metallic = saturate(material.g);
@@ -153,12 +160,13 @@ float3 SunBrdf(float3 albedo, float3 normal, float3 view, float3 sun, float3 mat
     float3 fresnel = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);
     float3 specular = distribution * geometry * fresnel / max(4.0 * nv * nl, 0.00001);
     float3 diffuse = (1.0 - fresnel) * (1.0 - metallic) * albedo / 3.14159265;
-    return (diffuse + specular) * nl;
+    return (diffuse * diffuseAmount + specular) * nl;
 }
 
 float4 MainPixel(VertexOutput input) : COLOR0
 {
-    float4 color = tex2D(BlockSampler, input.TexCoord) * input.Color;
+    float4 textureColor = tex2D(BlockSampler, input.TexCoord);
+    float4 color = textureColor * input.Color;
     if (Cutout > 0.5) clip(color.a - 0.5);
     float3 light = input.LightPosition.xyz / input.LightPosition.w;
     float2 uv = float2(light.x * 0.5 + 0.5, 0.5 - light.y * 0.5);
@@ -201,7 +209,16 @@ float4 MainPixel(VertexOutput input) : COLOR0
     float3 albedo = pow(max(color.rgb, 0.0), 2.2);
     float sunlit = saturate(SunStrength - shadow / 0.55);
     // The ambient term approximates sky illumination; no environment reflections are available.
-    float3 linearColor = WorldLight * (0.32 * albedo + 2.5 * sunlit * SunBrdf(albedo, normal, view, sun, material));
+    float3 daytime = 0.32 * albedo + 2.5 * sunlit * SurfaceBrdf(albedo, normal, view, sun, material, 1.0);
+    float3 linearColor = WorldLight * lerp(albedo, daytime, SunStrength * input.LocalLightColorSky.w);
+    float3 localVector = input.LocalLightDirectionRadius.xyz;
+    float attenuation = saturate(1.0 - length(localVector) / max(input.LocalLightDirectionRadius.w, 0.00001));
+    float3 localDirection = SafeNormalize(localVector);
+    float3 localSpecular = 2.5 * input.LocalLightColorSky.xyz * attenuation *
+        SurfaceBrdf(pow(max(textureColor.rgb, 0.0), 2.2), normal, view, localDirection, material, 0.0);
+    float available = max(0.0, 1.0 - max(linearColor.r, max(linearColor.g, linearColor.b)));
+    float peak = max(localSpecular.r, max(localSpecular.g, localSpecular.b));
+    linearColor += localSpecular * min(1.0, available / max(peak, 0.00001));
     return float4(pow(max(linearColor, 0.0), 1.0 / 2.2), color.a);
 }
 

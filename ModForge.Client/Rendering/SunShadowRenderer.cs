@@ -19,6 +19,7 @@ internal sealed class SunShadowRenderer : IDisposable
     private bool hasAnchor;
     public bool Active { get; private set; }
     public bool ColorEffectAvailable { get; private set; }
+    public Action<Effect, GameTime> DrawExtra { get; set; }
 
     public SunShadowRenderer(GraphicsDevice device)
     {
@@ -46,8 +47,6 @@ internal sealed class SunShadowRenderer : IDisposable
         Vector3 sun = SkyRenderer.SunDirection(timeOfDay);
         ColorEffectAvailable = sun.Y > 0.03f;
         Active = ColorEffectAvailable && quality != ShadowQualityLevel.None;
-        if (!ColorEffectAvailable) return;
-
         Vector3 up = Vector3.Backward;
         Vector3 right = Vector3.Normalize(Vector3.Cross(up, sun));
         Vector3 lightUp = Vector3.Cross(sun, right);
@@ -69,7 +68,7 @@ internal sealed class SunShadowRenderer : IDisposable
         effect.Parameters["LightViewProjection"].SetValue(light);
         effect.Parameters["ViewProjection"].SetValue(camera.View * camera.Projection);
         effect.Parameters["CameraPosition"].SetValue(camera.Position);
-        effect.Parameters["WorldLight"].SetValue(MathHelper.Lerp(0.18f, 1f, SkyRenderer.Daylight(timeOfDay)));
+        effect.Parameters["WorldLight"].SetValue(1f);
         float sunlight = MathHelper.Clamp((sun.Y - 0.03f) / 0.15f, 0f, 1f);
         effect.Parameters["SunStrength"].SetValue(sunlight);
         effect.Parameters["ShadowStrength"].SetValue(Active ? 0.55f * sunlight : 0f);
@@ -101,6 +100,7 @@ internal sealed class SunShadowRenderer : IDisposable
                 if (lightFrustum.Contains(bounds) != ContainmentType.Disjoint)
                     chunk.DrawShadow(effect, gameTime);
             }
+            DrawExtra?.Invoke(effect, gameTime);
         }
         finally
         {

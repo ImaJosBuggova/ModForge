@@ -27,6 +27,21 @@ public interface IAnimatedChunkBatchedBlock
 
 public interface ICrossedPlantBlock;
 
+public abstract class LightSource
+{
+    public virtual Vector3 Offset => Vector3.Zero;
+    public virtual Color Color => Color.White;
+    public virtual float Radius => 8f;
+    public virtual float Intensity => 1f;
+}
+
+public interface ICustomChunkBlock
+{
+    IEnumerable<VertexPositionTexture> GetChunkVertices();
+}
+
+public interface IOrientedBlock;
+
 public interface IFluidBlock
 {
     string FluidId { get; }
@@ -43,6 +58,9 @@ public abstract class Block : Object3D
     public virtual bool IsFluid => false;
     public virtual bool IsCutout => false;
     public virtual Color ChunkTint => Color.White;
+    public virtual LightSource Light => null;
+    public virtual void EmitBreakParticles(ParticleSystem particles) => particles.EmitBlockDebris(this);
+    public virtual BoundingBox LocalBounds => new(-Vector3.One * 0.5f, Vector3.One * 0.5f);
     public Stat<int> Health => Stats.Get<int>("Health");
     public int MaxHealth { get; private set; } = 20;
     // Blocks that are currently below full health, used to draw crack overlays.
@@ -65,6 +83,13 @@ public abstract class Block : Object3D
         };
         PositionChanged += (s, e) => updateBoundingBox();
         updateBoundingBox();
+    }
+
+    protected void SetMaxHealth(int value)
+    {
+        if (value <= 0) throw new ArgumentOutOfRangeException(nameof(value));
+        MaxHealth = value;
+        Health.Value = value;
     }
 
     protected override void LoadContent()
@@ -93,8 +118,5 @@ public abstract class Block : Object3D
         base.Dispose(disposing);
     }
 
-    void updateBoundingBox() => BoundingBox = new BoundingBox(
-        Position - Vector3.One * 0.5f,
-        Position + Vector3.One * 0.5f
-    );
+    void updateBoundingBox() => BoundingBox = new BoundingBox(Position + LocalBounds.Min, Position + LocalBounds.Max);
 }

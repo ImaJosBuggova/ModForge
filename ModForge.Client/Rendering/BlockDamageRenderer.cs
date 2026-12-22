@@ -15,6 +15,16 @@ public sealed class BlockDamageRenderer(GameScene scene) : DrawableGameComponent
     private Texture2D[] cracks;
     private BlockModelRenderer model;
     private BasicEffect effect;
+    private readonly Dictionary<(Texture2D texture, int stage), Texture2D> plantCracks = new();
+    private static readonly VertexPositionTexture[] PlantQuads =
+    [
+        new(new(-0.5f,-0.5f,-0.5f), new(0,1)), new(new(0.5f,-0.5f,0.5f), new(1,1)),
+        new(new(0.5f,0.5f,0.5f), new(1,0)), new(new(-0.5f,-0.5f,-0.5f), new(0,1)),
+        new(new(0.5f,0.5f,0.5f), new(1,0)), new(new(-0.5f,0.5f,-0.5f), new(0,0)),
+        new(new(-0.5f,-0.5f,0.5f), new(0,1)), new(new(0.5f,-0.5f,-0.5f), new(1,1)),
+        new(new(0.5f,0.5f,-0.5f), new(1,0)), new(new(-0.5f,-0.5f,0.5f), new(0,1)),
+        new(new(0.5f,0.5f,-0.5f), new(1,0)), new(new(-0.5f,0.5f,0.5f), new(0,0))
+    ];
 
     protected override void LoadContent()
     {
@@ -76,6 +86,19 @@ public sealed class BlockDamageRenderer(GameScene scene) : DrawableGameComponent
                 if (block.MaxHealth <= 0) continue;
                 float damage = 1f - Math.Clamp(block.Health.Value / (float)block.MaxHealth, 0f, 1f);
                 int stage = Math.Clamp((int)Math.Ceiling(damage * Stages) - 1, 0, Stages - 1);
+                if (block is ICrossedPlantBlock && block is IChunkBatchedBlock textured)
+                {
+                    effect.Texture = PlantCrack(textured.GetChunkTexture(), stage);
+                    effect.World = Matrix.CreateScale(1.004f) * block.World;
+                    GraphicsDevice.RasterizerState = RasterizerState.CullNone;
+                    foreach (var pass in effect.CurrentTechnique.Passes)
+                    {
+                        pass.Apply();
+                        GraphicsDevice.DrawUserPrimitives(PrimitiveType.TriangleList, PlantQuads, 0, 4);
+                    }
+                    GraphicsDevice.RasterizerState = RasterizerState.CullCounterClockwise;
+                    continue;
+                }
                 effect.Texture = cracks[stage];
                 effect.World = Matrix.CreateScale(1.004f) * block.World;
                 model.Draw(effect);
@@ -90,11 +113,36 @@ public sealed class BlockDamageRenderer(GameScene scene) : DrawableGameComponent
         }
     }
 
+    private Texture2D PlantCrack(Texture2D texture, int stage)
+    {
+        var key = (texture, stage);
+        if (plantCracks.TryGetValue(key, out var cached) && !cached.IsDisposed) return cached;
+        foreach (var old in new List<(Texture2D texture, int stage)>(plantCracks.Keys))
+            if (old.texture.IsDisposed)
+            {
+                plantCracks[old].Dispose();
+                plantCracks.Remove(old);
+            }
+        var source = new Color[texture.Width * texture.Height];
+        var damage = new Color[Size * Size];
+        texture.GetData(source);
+        cracks[stage].GetData(damage);
+        for (int y = 0; y < Size; y++)
+        for (int x = 0; x < Size; x++)
+            if (source[(y * texture.Height / Size) * texture.Width + x * texture.Width / Size].A < 128)
+                damage[y * Size + x] = Color.Transparent;
+        var result = new Texture2D(GraphicsDevice, Size, Size);
+        result.SetData(damage);
+        plantCracks[key] = result;
+        return result;
+    }
+
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
             if (cracks != null) foreach (var texture in cracks) texture.Dispose();
+            foreach (var texture in plantCracks.Values) texture.Dispose();
             model?.Dispose();
             effect?.Dispose();
         }

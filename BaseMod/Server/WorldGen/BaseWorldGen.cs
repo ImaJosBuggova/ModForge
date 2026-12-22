@@ -106,7 +106,7 @@ public class BaseWorldGen : WorldGen
                         _ => "BaseMod.Client.CornflowerBlock"
                     } : "BaseMod.Client.ShortGrassBlock";
                     blocks.Add(new Block { X = (byte)x, Y = (byte)(plantY - bottom), Z = (byte)z,
-                        Type = plant, Surface = true, Opaque = false });
+                        Type = plant, Surface = true, Opaque = false, Health = 1 });
                 }
             }
         }

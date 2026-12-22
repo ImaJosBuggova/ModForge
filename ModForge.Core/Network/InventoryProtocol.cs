@@ -16,6 +16,9 @@ public static class InventoryProtocol
     public const byte InspectCode = 11;
     public const byte PredictedOperationCode = 29;
     public const byte Swap = 1;
+    public const byte Transfer = 2;
+    public const byte Drop = 3;
+    public const byte Outside = byte.MaxValue;
     public const int StorageSlotCount = 30;
     public const int EquipmentSlotCount = 7;
     public const int SlotCount = StorageSlotCount + EquipmentSlotCount;
@@ -157,6 +160,62 @@ public static class InventoryProtocol
         if (requestId <= 0 || !TryDeserialize(data[7..], out expected) || expected!.ReadOnly) return false;
         for (int i = 0; i < SlotCount; i++)
             if (i != source && i != destination && expected.Slots[i] != null) return false;
+        return true;
+    }
+
+    public static byte[] PredictedTransfer(int requestId, byte source, byte destination, int count, InventoryState state)
+    {
+        bool drop = destination == Outside;
+        if (requestId <= 0 || source >= SlotCount || (!drop && (destination >= SlotCount || source == destination)) ||
+            count <= 0 || state.ReadOnly || state.Slots.Length != SlotCount)
+            throw new ArgumentOutOfRangeException(nameof(requestId), "Invalid inventory transfer.");
+        var expectedSlots = new InventorySlot?[SlotCount];
+        expectedSlots[source] = state.Slots[source];
+        if (!drop) expectedSlots[destination] = state.Slots[destination];
+        byte[] expected = Serialize(state with { Slots = expectedSlots });
+        var data = new byte[11 + expected.Length];
+        data[0] = drop ? Drop : Transfer;
+        data[1] = source;
+        data[2] = destination;
+        BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(3), requestId);
+        BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(7), count);
+        expected.CopyTo(data, 11);
+        return data;
+    }
+
+    public static bool TryReadPredictedTransfer(byte[] data, out int requestId, out byte source,
+        out byte destination, out int count, out InventoryState? expected)
+    {
+        requestId = count = 0;
+        source = destination = 0;
+        expected = null;
+        if (data == null || data.Length < 17 || data.Length > 18 + SlotCount * (11 + MaxItemIdBytes) ||
+            data[1] >= SlotCount || !((data[0] == Drop && data[2] == Outside) ||
+                (data[0] == Transfer && data[2] < SlotCount && data[1] != data[2]))) return false;
+        requestId = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(3));
+        count = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(7));
+        source = data[1];
+        destination = data[2];
+        if (requestId <= 0 || count <= 0 || !TryDeserialize(data[11..], out expected) || expected!.ReadOnly)
+            return false;
+        for (int i = 0; i < SlotCount; i++)
+            if (i != source && i != destination && expected.Slots[i] != null) return false;
+        return true;
+    }
+
+    public static bool ApplyTransfer(InventorySlot?[] slots, int source, int destination, int count)
+    {
+        if (source < 0 || source >= SlotCount || count <= 0 || slots[source] is not { } item ||
+            count > item.Count || (destination != Outside && (destination < 0 || destination >= SlotCount || source == destination)))
+            return false;
+        if (destination != Outside)
+        {
+            var target = slots[destination];
+            if (target != null && (target.ItemId != item.ItemId || target.Durability != null || item.Durability != null ||
+                                   target.Count + count > MaxStack)) return false;
+            slots[destination] = target == null ? item with { Count = count } : target with { Count = target.Count + count };
+        }
+        slots[source] = count == item.Count ? null : item with { Count = item.Count - count };
         return true;
     }
 

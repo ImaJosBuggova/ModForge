@@ -37,13 +37,16 @@ var inventory = new InventoryService(dbFactory, geometry, blockRegistry);
 var crafting = new CraftingService(inventory, blockRegistry, ModLoader.LoadedAssemblies);
 Server.Inventory = inventory;
 inventory.InventoryChanged += replication.NotifyInventoryChanged;
+var itemDrops = new ItemDropService(dbFactory, inventory, geometry);
+inventory.ItemDrops = itemDrops;
 var blocks = new BlockInteractionService(dbFactory, worldGen, inventory,
-    blockRegistry, geometry.Invalidate);
+    blockRegistry, geometry.Invalidate, itemDrops);
 var chunkRequests = new ChunkRequestService(dbFactory, worldGen, blocks, blockRegistry);
 var entities = new EntityService(dbFactory, geometry, ModLoader.LoadedAssemblies);
 Server.Commands.RegisterEntities(entities, replication.Teleport);
 Server.PlayerDisconnected += _ => replication.RefreshVisibility();
 Server.PlayerDisconnected += entities.ForgetObserver;
+Server.PlayerDisconnected += itemDrops.ForgetObserver;
 
 Server.PacketReceived += (sender, packet) =>
 {
@@ -65,6 +68,7 @@ Server.PacketReceived += (sender, packet) =>
         {
             replication.UpdateRenderDistance(client, packet.Data[0]);
             entities.RefreshObserver(client);
+            itemDrops.RefreshObserver(client);
         }
         return;
     }
@@ -81,6 +85,7 @@ Server.PacketReceived += (sender, packet) =>
             inventory.SendInitial(client);
             crafting.SendCatalog(client);
             entities.RefreshObserver(client);
+            itemDrops.RefreshObserver(client);
         }
     }
     else if (packet.Code == ChatProtocol.ClientMessage)
@@ -137,16 +142,19 @@ Server.PacketReceived += (sender, packet) =>
         }
         replication.UpdateTransform(client, transform);
         entities.RefreshObserver(client);
+        itemDrops.RefreshObserver(client);
     }
     else if (packet.Code == 3 && packet.Data.Length == sizeof(int))
     {
         replication.Attack(client, packet.AsType<PlayerIdData>().Id);
         entities.RefreshAll();
+        itemDrops.RefreshAll();
     }
     else if (packet.Code == CombatProtocol.RequestCode && packet.Data.Length == 6)
     {
         replication.Combat(client, packet.Data[0], packet.Data[1], BinaryPrimitives.ReadInt32LittleEndian(packet.Data.AsSpan(2)), inventory);
         entities.RefreshAll();
+        itemDrops.RefreshAll();
     }
     else if (packet.Code == CombatProtocol.PredictedShotCode && packet.Data.Length == 10)
     {
@@ -163,16 +171,19 @@ Server.PacketReceived += (sender, packet) =>
             catch (ObjectDisposedException exception) { Console.Error.WriteLine($"Shot response failed: {exception.Message}"); }
         }
         entities.RefreshAll();
+        itemDrops.RefreshAll();
     }
     else if (packet.Code == 4 && packet.Data.Length == 0)
     {
         replication.Land(client);
         entities.RefreshObserver(client);
+        itemDrops.RefreshObserver(client);
     }
     else if (packet.Code == 5 && packet.Data.Length == 0)
     {
         replication.Respawn(client);
         entities.RefreshObserver(client);
+        itemDrops.RefreshObserver(client);
     }
     else if (packet.Code == 6 && packet.Data.Length == sizeof(int))
         replication.AcknowledgeCorrection(client, packet.AsType<PlayerIdData>().Id);
@@ -182,5 +193,6 @@ Server.PacketReceived += (sender, packet) =>
 
 // Start server
 blocks.StartFlow();
+itemDrops.Start();
 try { Server.Start(); }
-finally { blocks.StopFlow(); }
+finally { itemDrops.Stop(); blocks.StopFlow(); }

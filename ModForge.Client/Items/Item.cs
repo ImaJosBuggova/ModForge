@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Graphics;
 using ModForge.Client.Blocks;
 using ModForge.Client.Scenes;
 
@@ -22,4 +23,7 @@ public abstract class Item
     public virtual Matrix HeldRotation => Matrix.Identity;
 }
 
-public readonly record struct ItemPart(Vector3 Scale, Vector3 Offset, Color Color, float RotationZ = 0f);
+public readonly record struct ItemPart(Vector3 Scale, Vector3 Offset, Color Color, float RotationZ = 0f)
+{
+    public Texture2D Texture { get; init; }
+}

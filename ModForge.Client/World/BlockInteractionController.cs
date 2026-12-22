@@ -47,7 +47,8 @@ public static class BlockInteractionController
         var offset = hit ? (0, 0, 0) : Offsets[face];
         var key = (request.X + offset.Item1, request.Y + offset.Item2, request.Z + offset.Item3);
         int damage = hit && item != null ? Math.Max(1, item.PredictMiningDamage(block)) : 1;
-        scene.BlockPredictions.Predict(id, key, hit, item?.BlockType?.FullName, damage);
+        if (hit || item?.BlockType == null || !typeof(Blocks.IOrientedBlock).IsAssignableFrom(item.BlockType))
+            scene.BlockPredictions.Predict(id, key, hit, item?.BlockType?.FullName, damage);
         return true;
     }
 
@@ -58,6 +59,7 @@ public static class BlockInteractionController
         {
             public BlockInteractionUpdate Confirmed;
             public readonly List<Pending> Pending = [];
+            public bool BreakEmitted;
         }
 
         private readonly Dictionary<(int x, int y, int z), State> states = new();
@@ -80,6 +82,7 @@ public static class BlockInteractionController
                 states.Add(key, state);
             }
             state.Pending.Add(new Pending(id, mine, type, block?.IsFluid == true ? block.GetType().FullName : null, damage, clock));
+            if (mine && block != null && block.Health.Value <= damage) EmitBreak(state, block);
             Render(key, state);
         }
 
@@ -89,10 +92,16 @@ public static class BlockInteractionController
             var key = (update.X, update.Y, update.Z);
             if (states.TryGetValue(key, out var state))
             {
+                if (update.Health == 0 && state.Confirmed.Health > 0) EmitBreak(state, scene.GetChunkBlock(key));
                 state.Confirmed = update;
                 Render(key, state);
             }
-            else scene.ApplyBlockUpdate(update);
+            else
+            {
+                if (update.Health == 0 && scene.Particles != null && scene.GetChunkBlock(key) is { IsFluid: false } block)
+                    block.EmitBreakParticles(scene.Particles);
+                scene.ApplyBlockUpdate(update);
+            }
         }
 
         public bool Process(NetworkPacket packet)
@@ -116,6 +125,7 @@ public static class BlockInteractionController
                 state.Pending.RemoveAll(p => p.Id == id);
                 if (update != null)
                 {
+                    if (update.Health == 0 && state.Confirmed.Health > 0) EmitBreak(state, scene.GetChunkBlock(key));
                     scene.ConfirmFluidUpdate(update);
                     state.Confirmed = update;
                 }
@@ -167,6 +177,13 @@ public static class BlockInteractionController
         private static BlockInteractionUpdate Snapshot((int x, int y, int z) key, Blocks.Block block) =>
             block == null ? new(key.x, key.y, key.z, "", 0) :
                 new(key.x, key.y, key.z, block.GetType().FullName, block.Health.Value);
+
+        private void EmitBreak(State state, Blocks.Block block)
+        {
+            if (state.BreakEmitted || block == null || block.IsFluid || scene.Particles == null) return;
+            block.EmitBreakParticles(scene.Particles);
+            state.BreakEmitted = true;
+        }
     }
 
     private static bool Face(Ray ray, BoundingBox box, out byte face)

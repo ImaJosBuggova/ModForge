@@ -36,6 +36,7 @@ if (args[0] == "write")
     GameSettings.Rebind("Hit", MouseButton.Middle);
     GameSettings.Current.MouseSensitivity = 0.006f;
     GameSettings.Current.RenderDistance = 12;
+    GameSettings.Current.LightDistance = 4;
     GameSettings.Current.VSync = false;
     GameSettings.Current.ShadowQuality = ShadowQualityLevel.Medium;
     GameSettings.Current.TextureQuality = TextureQualityLevel.Low;
@@ -50,7 +51,8 @@ else if (args[0] == "read")
         InputManager.Bindings["MoveBackward"] is not Keys backward || backward != Keys.W ||
         InputManager.Bindings["Hit"] is not MouseButton hit || hit != MouseButton.Middle ||
         Math.Abs(GameSettings.Current.MouseSensitivity - 0.006f) > 0.00001f ||
-        GameSettings.Current.Username != "Builder_42" || GameSettings.Current.RenderDistance != 12 || GameSettings.Current.VSync)
+        GameSettings.Current.Username != "Builder_42" || GameSettings.Current.RenderDistance != 12 ||
+        GameSettings.Current.LightDistance != 4 || GameSettings.Current.VSync)
         throw new Exception("Settings did not survive restart");
     if (GameSettings.Current.ShadowQuality != ShadowQualityLevel.Medium ||
         GameSettings.Current.TextureQuality != TextureQualityLevel.Low || GameSettings.Current.AmbientOcclusion)
@@ -75,6 +77,7 @@ else if (GameSettings.Current.RenderDistance != int.Parse(args[0]))
             self.assertEqual(settings["Bindings"]["MoveForward"], "Key:S")
             self.assertEqual(settings["Username"], "Builder_42")
             self.assertEqual(settings["RenderDistance"], 12)
+            self.assertEqual(settings["LightDistance"], 4)
             self.assertFalse(settings["VSync"])
             self.assertEqual(settings["ShadowQuality"], int(2))
             self.assertEqual(settings["TextureQuality"], int(0))

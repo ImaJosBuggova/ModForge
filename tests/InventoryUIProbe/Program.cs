@@ -227,6 +227,47 @@ sealed class CheckInventory(ModForge.Client.ModForge game, TcpClient peer) : Gam
         Input([], Point.Zero, ButtonState.Pressed);
         Input([], Point.Zero, ButtonState.Released);
         if (selected.GetValue(inventory) != null || peer.Available != 0) throw new Exception("Outside click did not cancel pickup");
+        slots[6] = new("test:stack", 5);
+        slots[7] = null;
+        State();
+        void RightClick(int slot)
+        {
+            var point = At(slot);
+            input.Invoke(inventory, [new KeyboardState(), new MouseState(point.X, point.Y, 0,
+                ButtonState.Released, ButtonState.Released, ButtonState.Pressed, ButtonState.Released, ButtonState.Released), true]);
+            Input([], point, ButtonState.Released);
+        }
+        int ExpectTransfer(byte from, byte to, int count)
+        {
+            var packet = peer.GetStream().HandlePacket() ?? throw new Exception("Missing transfer");
+            if (packet.Code != InventoryProtocol.PredictedOperationCode ||
+                !InventoryProtocol.TryReadPredictedTransfer(packet.Data, out int id, out byte actualFrom,
+                    out byte actualTo, out int actualCount, out _) ||
+                from != actualFrom || to != actualTo || count != actualCount)
+                throw new Exception("Incorrect transfer");
+            return id;
+        }
+        RightClick(6);
+        if ((int)type.GetField("selectedCount", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(inventory)! != 3)
+            throw new Exception("Right click did not pick up half, rounded up");
+        RightClick(7);
+        int one = ExpectTransfer(6, 7, 1);
+        if (inventory.Own.Slots[6]?.Count != 4 || inventory.Own.Slots[7]?.Count != 1)
+            throw new Exception("Right click did not predict one-item placement");
+        slots[6] = slots[6] with { Count = 4 };
+        slots[7] = new("test:stack", 1);
+        Ack(one);
+        Click(7);
+        int rest = ExpectTransfer(6, 7, 2);
+        slots[6] = slots[6] with { Count = 2 };
+        slots[7] = slots[7] with { Count = 3 };
+        Ack(rest);
+        Input([], At(7), ButtonState.Pressed);
+        Input([], Point.Zero, ButtonState.Released);
+        int drop = ExpectTransfer(7, InventoryProtocol.Outside, 3);
+        if (inventory.Own.Slots[7] != null) throw new Exception("Dragged drop was not predicted");
+        slots[7] = null;
+        Ack(drop);
         var catalog = new[]
         {
             new RecipeDefinition("test:recipe", "test:output", 1, 1000, [new RecipeIngredient("test:changed", 1)]),

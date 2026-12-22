@@ -58,16 +58,21 @@ public sealed class WorldGeometry(DbFactory dbFactory, WorldGen worldGen, BlockR
 
     private bool IsSolid(int x, int y, int z) => IsBlock(x, y, z, false);
 
-    public bool Collides(Vector3 feet)
+    public bool CollidesBox(Vector3 min, Vector3 max)
     {
-        var min = feet + new Vector3(-0.3f, 0, -0.3f);
-        var max = feet + new Vector3(0.3f, 1.9f, 0.3f);
         const float epsilon = 0.001f;
         for (int x = (int)Math.Ceiling(min.X - 0.5f + epsilon); x <= Math.Floor(max.X + 0.5f - epsilon); x++)
         for (int y = (int)Math.Ceiling(min.Y - 0.5f + epsilon); y <= Math.Floor(max.Y + 0.5f - epsilon); y++)
         for (int z = (int)Math.Ceiling(min.Z - 0.5f + epsilon); z <= Math.Floor(max.Z + 0.5f - epsilon); z++)
             if (IsSolid(x, y, z)) return true;
         return false;
+    }
+
+    public bool Collides(Vector3 feet)
+    {
+        var min = feet + new Vector3(-0.3f, 0, -0.3f);
+        var max = feet + new Vector3(0.3f, 1.9f, 0.3f);
+        return CollidesBox(min, max);
     }
 
     public bool IsGrounded(Vector3 feet) => Collides(feet - new Vector3(0, 0.2f, 0));

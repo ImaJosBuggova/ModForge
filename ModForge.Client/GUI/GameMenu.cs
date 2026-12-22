@@ -245,6 +245,16 @@ public class GameMenu : GameObject
                         GameSettings.Current.RenderDistance = Math.Min(WorldSettings.MaxRenderDistance, GameSettings.Current.RenderDistance + 1);
                         GameSettings.Save();
                     }
+                    else if (videoTab && new Rectangle(340, 482, 55, 36).Contains(position))
+                    {
+                        GameSettings.Current.LightDistance--;
+                        GameSettings.Save();
+                    }
+                    else if (videoTab && new Rectangle(510, 482, 55, 36).Contains(position))
+                    {
+                        GameSettings.Current.LightDistance++;
+                        GameSettings.Save();
+                    }
                     if (controlsTab)
                         for (int index = 0; index < Actions.Length; index++)
                             if (BindingBounds(index).Contains(position)) bindingAction = Actions[index].Action;
@@ -252,6 +262,7 @@ public class GameMenu : GameObject
                     {
                         GameSettings.Current.MouseSensitivity = GameSettings.DefaultSensitivity;
                         GameSettings.Current.RenderDistance = WorldSettings.MinRenderDistance;
+                        GameSettings.Current.LightDistance = GameSettings.DefaultLightDistance;
                         GameSettings.Current.ShadowQuality = ShadowQualityLevel.High;
                         GameSettings.Current.TextureQuality = TextureQualityLevel.High;
                         ambientOcclusionInput.Value = true;
@@ -344,6 +355,10 @@ public class GameMenu : GameObject
                 textureQualityInput.Draw(spriteBatch);
                 DrawText("Ambient occlusion", new Vector2(55, 440), Color.White);
                 ambientOcclusionInput.Draw(spriteBatch);
+                DrawText("Light distance", new Vector2(55, 492), Color.White);
+                DrawButton(new Rectangle(340, 482, 55, 36), "-");
+                DrawCentered(GameSettings.Current.LightDistance.ToString(), new Rectangle(400, 482, 105, 36), Color.White);
+                DrawButton(new Rectangle(510, 482, 55, 36), "+");
             }
             DrawButton(new Rectangle(55, 566, 240, 46), "Reset defaults");
             DrawButton(new Rectangle(325, 566, 240, 46), "Back");

@@ -23,6 +23,7 @@ sealed class ChunkCheck(ModForge.Client.ModForge game) : GameComponent(game)
     {
         var parent = new GameObject(game);
         CheckAmbientOcclusion();
+        SkyLightProbe.Run(game);
         AmbientOcclusionProbe.Run(game, time);
         BenchmarkChunkLoading(parent, time);
         int beforeCreation = ProbeBlock.Created;
