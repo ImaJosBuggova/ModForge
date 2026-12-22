@@ -9,10 +9,18 @@ public class MenuScene(ModForge modForge) : Scene(modForge)
 {
     public override void Initialize()
     {
-        int halfWidth  = GraphicsDevice.Viewport.Width / 2;      // half screen width
+        int halfWidth = System.Math.Max(1, System.Math.Min(560, GraphicsDevice.Viewport.Width - 64));
 
-        int x = halfWidth / 2;   // center horizontally
-        int y = (GraphicsDevice.Viewport.Height - 375) / 2;  // center vertically
+        int x = (GraphicsDevice.Viewport.Width - halfWidth) / 2;
+        int y = (GraphicsDevice.Viewport.Height - 405) / 2;
+
+        Add(new GUIPanel(this)
+        {
+            Bounds = new Rectangle(x - 24, y - 100, halfWidth + 48, 510),
+            BackgroundColor = GUITheme.Surface, BorderColor = GUITheme.Border,
+            BorderThickness = 1, BorderRadius = 14, DrawOrder = -1
+        });
+        Add(new GUIText(this) { Text = "MODFORGE", Bounds = new Rectangle(x, y - 76, halfWidth, 32), Color = new Color(151, 221, 211) });
 
         Add(new GUIText(this) { Text = "Username", Bounds = new Rectangle(x, y - 35, halfWidth, 30) });
         var usernameInput = new TextInput(this)
@@ -22,6 +30,7 @@ public class MenuScene(ModForge modForge) : Scene(modForge)
             MaxLength = GameSettings.MaxUsernameLength,
             CharacterAllowed = character => !char.IsControl(character) && !char.IsSurrogate(character)
         };
+        GUITheme.Style(usernameInput);
         usernameInput.TextChanged += text =>
         {
             if (text.Length == 0) return;
@@ -40,6 +49,7 @@ public class MenuScene(ModForge modForge) : Scene(modForge)
             Text = "Singleplayer",
             Bounds = new Rectangle(x, y += 70, halfWidth, 50)
         };
+        GUITheme.Style(singleplayerButton);
         singleplayerButton.OnClick += () => { SaveUsername(); Game.Scene = new SingleplayerScene(Game); };
         Add(singleplayerButton);
 
@@ -48,21 +58,26 @@ public class MenuScene(ModForge modForge) : Scene(modForge)
             Text = "Multiplayer",
             Bounds = new Rectangle(x, y += 70, halfWidth, 50)
         };
+        GUITheme.Style(mpBtn);
         mpBtn.OnClick += () => { SaveUsername(); Game.Scene = new MultiplayerScene(Game); };
 
         Add(mpBtn);
         
-        Add(new Button(this)
+        var modsButton = new Button(this)
         {
             Text = "Mods",
             Bounds = new Rectangle(x, y += 70, halfWidth, 50)
-        });
+        };
+        GUITheme.Style(modsButton);
+        modsButton.OnClick += () => { SaveUsername(); Game.Scene = new ModsMenuScene(Game); };
+        Add(modsButton);
 
         var settingsButton = new Button(this)
         {
             Text = "Settings",
             Bounds = new Rectangle(x, y += 70, halfWidth, 50)
         };
+        GUITheme.Style(settingsButton);
         Add(settingsButton);
 
         var settingsMenu = new GameMenu(this, false);
@@ -84,6 +99,7 @@ public class MenuScene(ModForge modForge) : Scene(modForge)
             Text = "Quit",
             Bounds = new Rectangle(x, y += 70, halfWidth, 50)
         };
+        GUITheme.Style(quitBtn);
         quitBtn.OnClick += () => { SaveUsername(); Game.Exit(); };
         Add(quitBtn);
 
@@ -93,7 +109,7 @@ public class MenuScene(ModForge modForge) : Scene(modForge)
 
     public override void Draw(GameTime gameTime)
     {
-        GraphicsDevice.Clear(Color.CornflowerBlue);
+        GraphicsDevice.Clear(GUITheme.Background);
         base.Draw(gameTime);
     }
 }

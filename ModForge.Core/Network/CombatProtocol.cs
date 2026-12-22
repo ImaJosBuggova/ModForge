@@ -6,6 +6,8 @@ public static class CombatProtocol
 {
     public const byte RequestCode = 14;
     public const byte ArrowEvent = 14;
+    public const byte PredictedShotCode = 26;
+    public const byte ShotResultCode = 26;
     public const byte Melee = 1;
     public const byte Shoot = 2;
     public const byte Heal = 3;

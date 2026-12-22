@@ -5,43 +5,61 @@ using ModForge.Server.Model;
 
 namespace ModForge.Server;
 
-public sealed class WorldGeometry(DbFactory dbFactory, WorldGen worldGen)
+public sealed class WorldGeometry(DbFactory dbFactory, WorldGen worldGen, BlockRegistry? registry = null)
 {
-    private readonly Dictionary<(int, int, int), HashSet<(int, int, int)>> cache = new();
-    private readonly Queue<(int, int, int)> order = new();
+    private readonly object cacheLock = new();
+    private readonly Dictionary<(int, int, int), (HashSet<(int, int, int)> solid, HashSet<(int, int, int)> fluid)> cache = new();
+    private readonly Dictionary<(int, int, int), LinkedListNode<(int, int, int)>> orderNodes = new();
+    private readonly LinkedList<(int, int, int)> order = new();
 
     public void Invalidate(int x, int y, int z)
     {
         var key = (x, y, z);
-        if (!cache.Remove(key)) return;
-        var remaining = order.Where(value => value != key).ToArray();
-        order.Clear();
-        foreach (var value in remaining) order.Enqueue(value);
+        lock (cacheLock)
+        {
+            if (!cache.Remove(key) || !orderNodes.Remove(key, out var node)) return;
+            order.Remove(node);
+        }
     }
 
-    private bool IsSolid(int x, int y, int z)
+    private bool IsBlock(int x, int y, int z, bool fluid)
     {
         int size = WorldSettings.ChunkSize;
         var key = ((int)Math.Floor((double)x / size), (int)Math.Floor((double)y / size),
             (int)Math.Floor((double)z / size));
-        if (!cache.TryGetValue(key, out var blocks))
+        lock (cacheLock)
         {
-            using var ctx = dbFactory.CreateDbContext();
-            var chunk = ctx.Chunks.Include(c => c.Blocks)
-                .FirstOrDefault(c => c.X == key.Item1 && c.Y == key.Item2 && c.Z == key.Item3);
-            var source = chunk?.Blocks ?? worldGen.GetChunkBlocks(key.Item1, key.Item2, key.Item3);
-            blocks = source.Select(b => ((int)b.X, (int)b.Y, (int)b.Z)).ToHashSet();
-            if (cache.Count >= 256) cache.Remove(order.Dequeue());
-            cache.Add(key, blocks);
-            order.Enqueue(key);
+            if (!cache.TryGetValue(key, out var blocks))
+            {
+                using var ctx = dbFactory.CreateDbContext();
+                var chunk = ctx.Chunks.Include(c => c.Blocks)
+                    .FirstOrDefault(c => c.X == key.Item1 && c.Y == key.Item2 && c.Z == key.Item3);
+                var source = chunk?.Blocks ?? worldGen.GenerateChunkBlocks(key.Item1, key.Item2, key.Item3);
+                blocks = (new HashSet<(int, int, int)>(), new HashSet<(int, int, int)>());
+                foreach (var block in source)
+                    if (registry?.IsSolid(block.Type) != false)
+                        blocks.solid.Add((block.X, block.Y, block.Z));
+                    else if (registry.TryGetFluid(block.Type, out _, out _))
+                        blocks.fluid.Add((block.X, block.Y, block.Z));
+                if (cache.Count >= 256)
+                {
+                    var oldest = order.First!;
+                    cache.Remove(oldest.Value);
+                    orderNodes.Remove(oldest.Value);
+                    order.RemoveFirst();
+                }
+                cache.Add(key, blocks);
+                orderNodes.Add(key, order.AddLast(key));
+            }
+            return (fluid ? blocks.fluid : blocks.solid).Contains(
+                (x - key.Item1 * size, y - key.Item2 * size, z - key.Item3 * size));
         }
-        return blocks.Contains((x - key.Item1 * size, y - key.Item2 * size, z - key.Item3 * size));
     }
 
-    public bool Collides(Vector3 feet)
+    private bool IsSolid(int x, int y, int z) => IsBlock(x, y, z, false);
+
+    public bool CollidesBox(Vector3 min, Vector3 max)
     {
-        var min = feet + new Vector3(-0.3f, 0, -0.3f);
-        var max = feet + new Vector3(0.3f, 1.9f, 0.3f);
         const float epsilon = 0.001f;
         for (int x = (int)Math.Ceiling(min.X - 0.5f + epsilon); x <= Math.Floor(max.X + 0.5f - epsilon); x++)
         for (int y = (int)Math.Ceiling(min.Y - 0.5f + epsilon); y <= Math.Floor(max.Y + 0.5f - epsilon); y++)
@@ -50,7 +68,27 @@ public sealed class WorldGeometry(DbFactory dbFactory, WorldGen worldGen)
         return false;
     }
 
+    public bool Collides(Vector3 feet)
+    {
+        var min = feet + new Vector3(-0.3f, 0, -0.3f);
+        var max = feet + new Vector3(0.3f, 1.9f, 0.3f);
+        return CollidesBox(min, max);
+    }
+
     public bool IsGrounded(Vector3 feet) => Collides(feet - new Vector3(0, 0.2f, 0));
+
+    public bool IntersectsFluid(Vector3 feet)
+    {
+        if (registry?.HasFluids != true) return false;
+        var min = feet + new Vector3(-0.3f, 0, -0.3f);
+        var max = feet + new Vector3(0.3f, 1.9f, 0.3f);
+        const float epsilon = 0.001f;
+        for (int x = (int)Math.Ceiling(min.X - 0.5f + epsilon); x <= Math.Floor(max.X + 0.5f - epsilon); x++)
+        for (int y = (int)Math.Ceiling(min.Y - 0.5f + epsilon); y <= Math.Floor(max.Y + 0.5f - epsilon); y++)
+        for (int z = (int)Math.Ceiling(min.Z - 0.5f + epsilon); z <= Math.Floor(max.Z + 0.5f - epsilon); z++)
+            if (IsBlock(x, y, z, true)) return true;
+        return false;
+    }
 
     public bool PathClear(Vector3 from, Vector3 to)
     {

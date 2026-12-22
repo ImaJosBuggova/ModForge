@@ -181,7 +181,7 @@ using Microsoft.Xna.Framework;
 ModLoader.LoadMods(args[0]);
 var registry = ModLoader.CreateItemRegistry();
 foreach (var id in new[] { "base:survey", "base:clock", "base:signal", "base:sword", "base:bow", "base:arrow", "example:custom", "example:auto",
-    "ModForge.Client.Blocks.BasicBlock", "ModForge.Client.Mods.Base.GrassBlock", "ModForge.Client.Mods.Base.DirtBlock", "ModForge.Client.Mods.Base.StoneBlock" })
+    "base:basic", "base:grass", "base:dirt", "base:stone" })
     if (!registry.TryGet(id, out _)) throw new Exception("Missing " + id);
 var item = registry.Items.Single(item => item.Id == "example:custom");
 item.Use(null);

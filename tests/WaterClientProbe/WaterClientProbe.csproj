@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../ModForge.Client/ModForge.Client.csproj" />
+    <Reference Include="Base.Client" HintPath="../../ModForge.Client/bin/$(Configuration)/net10.0/Mods/Base/Base.Client.dll" />
+    <Content Include="../../BaseMod/Client/Assets/Textures/Blocks/water_still.png" Link="Assets/Textures/Blocks/water_still.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../BaseMod/Client/Assets/Textures/Blocks/water_flow.png" Link="Assets/Textures/Blocks/water_flow.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../BaseMod/Client/Assets/Textures/Blocks/oak_leaves.png" Link="Assets/Textures/Blocks/oak_leaves.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../BaseMod/Client/Assets/Textures/Blocks/stone.png" Link="Assets/Textures/Blocks/stone.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../BaseMod/Client/Assets/Textures/Blocks/stone_n.png" Link="Assets/Textures/Blocks/stone_n.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../BaseMod/Client/Assets/Textures/Blocks/stone_s.png" Link="Assets/Textures/Blocks/stone_s.png" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

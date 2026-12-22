@@ -22,16 +22,16 @@ public class GameObject : DrawableGameComponent, ICollection<GameObject>
     public GameObject(ModForge modForge) : base(modForge) { }
     public GameObject(GameObject parent) : base(parent.Game) { Parent = parent; }
 
-    public void Add(GameObject item)
+    public virtual void Add(GameObject item)
     {
         children.Add(item);
         Game.Components.Add(item);
         //item.Initialize();
     }
 
-    protected void AddLocal(GameObject item) => children.Add(item);
+    protected virtual void AddLocal(GameObject item) => children.Add(item);
 
-    public void Clear()
+    public virtual void Clear()
     {
         foreach (var child in children)
         {
@@ -46,7 +46,7 @@ public class GameObject : DrawableGameComponent, ICollection<GameObject>
 
     public void CopyTo(GameObject[] array, int arrayIndex) => children.CopyTo(array, arrayIndex);
 
-    public bool Remove(GameObject item)
+    public virtual bool Remove(GameObject item)
     {
         children.Remove(item);
         Game.Components.Remove(item);

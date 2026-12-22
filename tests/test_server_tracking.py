@@ -122,17 +122,33 @@ class ServerFixture(unittest.TestCase):
 
 
 class ServerTrackingTests(ServerFixture):
+    def test_ping_echo(self):
+        alice, _, _ = self.connect("Alice")
+        payload = struct.pack("<q", 12345678901234)
+        send_packet(alice, 30, b"bad")
+        send_packet(alice, 30, payload)
+        self.assertEqual(receive(alice, 30), payload)
+
     def test_chunk_request_range_limits(self):
         alice, _, _ = self.connect("Alice")
-        for coordinates in ((2, 1, 0), (20, 1, -20), (-20, 1, 20), (21, 1, 0), (0, 2, 0)):
+        for coordinates in ((2, 1, 0), (20, 20, -20), (-20, -20, 20),
+                            (21, 1, 0), (0, 21, 0), (0, -21, 0)):
             send_packet(alice, 1, struct.pack("<3i", *coordinates))
         send_packet(alice, 8, b"chunk-range-check")
         receive(alice, 0, lambda payload: b"chunk-range-check" in payload)
-        with sqlite3.connect(self.database) as database:
-            chunks = set(database.execute("SELECT X, Y, Z FROM Chunks"))
-        self.assertTrue({(2, 1, 0), (20, 1, -20), (-20, 1, 20)}.issubset(chunks))
+        expected = {(2, 1, 0), (20, 20, -20), (-20, -20, 20)}
+        deadline = time.monotonic() + 5
+        chunks = set()
+        while time.monotonic() < deadline:
+            with sqlite3.connect(self.database) as database:
+                chunks = set(database.execute("SELECT X, Y, Z FROM Chunks"))
+            if expected.issubset(chunks):
+                break
+            time.sleep(0.02)
+        self.assertTrue(expected.issubset(chunks))
         self.assertNotIn((21, 1, 0), chunks)
-        self.assertNotIn((0, 2, 0), chunks)
+        self.assertNotIn((0, 21, 0), chunks)
+        self.assertNotIn((0, -21, 0), chunks)
 
     def test_chat_commands_and_operator_persistence(self):
         alice, _, _ = self.connect("Alice")
@@ -227,6 +243,66 @@ class ServerTrackingTests(ServerFixture):
             position = db.execute("SELECT PositionX, PositionY FROM Players WHERE Username='Runner'").fetchone()
         self.assertAlmostEqual(position[0], 9.5)
         self.assertAlmostEqual(position[1], 0.6, places=5)
+
+    def test_jump_over_block_uses_vertical_checkpoint(self):
+        self.seed("Jumper", 0, 1.4, 1)
+        with sqlite3.connect(self.database) as db:
+            chunk = db.execute("INSERT INTO Chunks (X, Y, Z) VALUES (0, 0, 0)").lastrowid
+            db.execute("INSERT INTO Blocks (X, Y, Z, Type, Health, Surface, Opaque, ChunkId) "
+                       "VALUES (0, 1, 0, 'BaseMod.Client.StoneBlock', 20, 1, 1, ?)", (chunk,))
+        client, _, _ = self.connect("Jumper")
+        transform(client, 0, 1.6, 0.7)
+        correction = receive(client, 6)
+        send_packet(client, 6, correction[:4])
+        transform(client, 0, 1.6, 1)
+        transform(client, 0, 1.6, 0.7)
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            with sqlite3.connect(self.database) as db:
+                position = db.execute("SELECT PositionY, PositionZ FROM Players WHERE Username='Jumper'").fetchone()
+            if math.isclose(position[1], 0.7, abs_tol=0.001):
+                break
+            time.sleep(0.02)
+        self.assertAlmostEqual(position[0], 1.6, places=3)
+        self.assertAlmostEqual(position[1], 0.7, places=3)
+
+    def test_slide_along_block_at_chunk_boundary(self):
+        self.seed("EdgeRunner", 15, 0.6, 4)
+        with sqlite3.connect(self.database) as db:
+            chunk = db.execute("INSERT INTO Chunks (X, Y, Z) VALUES (1, 0, 0)").lastrowid
+            db.execute("INSERT INTO Blocks (X, Y, Z, Type, Health, Surface, Opaque, ChunkId) "
+                       "VALUES (0, 1, 4, 'BaseMod.Client.StoneBlock', 20, 1, 1, ?)", (chunk,))
+        client, _, _ = self.connect("EdgeRunner")
+        transform(client, 15.1999, 0.6, 4)
+        time.sleep(0.1)
+        transform(client, 15.1999, 0.6, 4.5)
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            with sqlite3.connect(self.database) as db:
+                position = db.execute("SELECT PositionX, PositionZ FROM Players WHERE Username='EdgeRunner'").fetchone()
+            if math.isclose(position[1], 4.5, abs_tol=0.001):
+                break
+            time.sleep(0.02)
+        self.assertAlmostEqual(position[0], 15.1999, places=3)
+        self.assertAlmostEqual(position[1], 4.5, places=3)
+        transform(client, 15.4, 0.6, 4.5)
+        correction = receive(client, 6)
+        self.assertAlmostEqual(struct.unpack_from("<5f", correction, 4)[0], 15.1999, places=3)
+
+    def test_sprint_after_one_second_delay_is_not_rejected(self):
+        self.seed("Runner", 0, 0.6, 0)
+        runner, _, _ = self.connect("Runner")
+        time.sleep(1.05)
+        transform(runner, 7.5, 0.6, 0)
+        deadline = time.monotonic() + 5
+        position = None
+        while time.monotonic() < deadline:
+            with sqlite3.connect(self.database) as db:
+                position = db.execute("SELECT PositionX FROM Players WHERE Username='Runner'").fetchone()
+            if position and math.isclose(position[0], 7.5):
+                break
+            time.sleep(0.02)
+        self.assertAlmostEqual(position[0], 7.5)
 
     def test_movement_validation_correction_and_reconnect(self):
         alice, initial, health = self.connect("Alice")
@@ -333,6 +409,21 @@ data.NormalizedTime = double.NaN;
 tracker.Process(new NetworkPacket(WorldTimeData.PacketCode, data.Serialize()));
 tracker.Update(-1);
 Check(Math.Abs(tracker.NormalizedTime - 0.01) < 1e-10);
+data.NormalizedTime = 0.011;
+tracker.Process(new NetworkPacket(WorldTimeData.PacketCode, data.Serialize()));
+Check(Math.Abs(tracker.NormalizedTime - 0.01) < 1e-10);
+tracker.Update(1);
+Check(Math.Abs(tracker.NormalizedTime - 0.0205) < 1e-10);
+data.NormalizedTime = 0.5;
+tracker.Process(new NetworkPacket(WorldTimeData.PacketCode, data.Serialize()));
+Check(Math.Abs(tracker.NormalizedTime - 0.5) < 1e-10);
+data.NormalizedTime = 0.999;
+tracker.Process(new NetworkPacket(WorldTimeData.PacketCode, data.Serialize()));
+data.NormalizedTime = 0.001;
+tracker.Process(new NetworkPacket(WorldTimeData.PacketCode, data.Serialize()));
+Check(Math.Abs(tracker.NormalizedTime - 0.999) < 1e-10);
+tracker.Update(0.5);
+Check(Math.Abs(tracker.NormalizedTime - 0.0045) < 1e-10);
 data.NormalizedTime = 0.5;
 data.DayLengthSeconds = double.Epsilon;
 tracker.Process(new NetworkPacket(WorldTimeData.PacketCode, data.Serialize()));

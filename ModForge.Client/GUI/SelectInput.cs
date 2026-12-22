@@ -8,10 +8,14 @@ using ModForge.Client.Scenes;
 
 namespace ModForge.Client.GUI
 {
-    public class SelectInput(GameObject parent) : Object2D(parent)
+    public class SelectInput : GUIElement
     {
+        public SelectInput(GameObject parent) : base(parent) => BackgroundColor = Color.Black * 0.4f;
+
         public Dictionary<string, object> Values = [];
         public int SelectedIndex = 0;
+        public object SelectedValue => Values.ElementAt(SelectedIndex).Value;
+        public event Action<int> SelectionChanged;
 
         public SpriteFont Font;
 
@@ -23,7 +27,11 @@ namespace ModForge.Client.GUI
         private Rectangle _leftButton;
         private Rectangle _rightButton;
 
-        public Texture2D Texture = Utils.BlankTexture(parent.GraphicsDevice);
+        public Texture2D Texture
+        {
+            get => BackgroundTexture ?? Utils.BlankTexture(GraphicsDevice);
+            set => BackgroundTexture = value;
+        }
 
         protected override void LoadContent()
         {
@@ -36,77 +44,69 @@ namespace ModForge.Client.GUI
         public override void Update(GameTime gameTime)
         {
             MouseState mouse = Microsoft.Xna.Framework.Input.Mouse.GetState();
-
-            // Update button rectangles based on Bounds
-            _leftButton = new Rectangle(Bounds.X, Bounds.Y, Bounds.Height, Bounds.Height);
-            _rightButton = new Rectangle(Bounds.Right - Bounds.Height, Bounds.Y, Bounds.Height, Bounds.Height);
-
-            // Click detection
-            if (_prevMouse.LeftButton == ButtonState.Released &&
-                mouse.LeftButton == ButtonState.Pressed)
-            {
-                Point mp = mouse.Position;
-
-                if (_leftButton.Contains(mp))
-                {
-                    SelectedIndex--;
-                    if (SelectedIndex < 0) SelectedIndex = Values.Count - 1;
-                }
-                else if (_rightButton.Contains(mp))
-                {
-                    SelectedIndex++;
-                    if (SelectedIndex >= Values.Count) SelectedIndex = 0;
-                }
-            }
+            HandleInput(mouse.Position, _prevMouse.LeftButton == ButtonState.Released &&
+                mouse.LeftButton == ButtonState.Pressed);
 
             _prevMouse = mouse;
         }
 
+        public void HandleInput(Point position, bool justPressed)
+        {
+            UpdateButtonBounds();
+            if (!justPressed || Values.Count == 0) return;
+            if (_leftButton.Contains(position)) SelectedIndex = (SelectedIndex + Values.Count - 1) % Values.Count;
+            else if (_rightButton.Contains(position)) SelectedIndex = (SelectedIndex + 1) % Values.Count;
+            else return;
+            SelectionChanged?.Invoke(SelectedIndex);
+        }
+
         public override void Draw(GameTime gameTime)
         {
-            if (Values.Count == 0)
-                return;
-
             spriteBatch.Begin();
-
-            // Background (optional)
-            spriteBatch.Draw(
-                texture: Texture,
-                destinationRectangle: Bounds,
-                color: Color.Black * 0.4f
-            );
-
-            // Draw buttons
-            DrawButton(_leftButton, "<");
-            DrawButton(_rightButton, ">");
-
-            // Draw selected text
-            string text = Values.ElementAt(SelectedIndex).Key;
-            Vector2 size = Font.MeasureString(text);
-
-            Vector2 textPos = new(
-                Bounds.X + (Bounds.Width - size.X) / 2f,
-                Bounds.Y + (Bounds.Height - size.Y) / 2f
-            );
-
-            spriteBatch.DrawString(Font, text, textPos, Color.White);
-
+            Draw(spriteBatch);
             spriteBatch.End();
         }
 
-        private void DrawButton(Rectangle rect, string symbol)
+        public void Draw(SpriteBatch batch)
         {
-            // Background
-            spriteBatch.Draw(Texture, rect, Color.DarkGray * 0.8f);
+            UpdateButtonBounds();
+            DrawBackground(batch);
+            if (Values.Count > 0)
+            {
+                DrawButton(batch, _leftButton, "<");
+                DrawButton(batch, _rightButton, ">");
+                string text = Values.ElementAt(Math.Clamp(SelectedIndex, 0, Values.Count - 1)).Key;
+                Vector2 size = Font.MeasureString(text);
+                Vector2 textPos = new(Bounds.X + (Bounds.Width - size.X) / 2f,
+                    Bounds.Y + (Bounds.Height - size.Y) / 2f);
+                batch.DrawString(Font, text, textPos, Color.White);
+            }
+            DrawBorder(batch);
+        }
 
-            // Centered symbol
+        public void SelectValue(string value)
+        {
+            int index = Values.Keys.ToList().IndexOf(value);
+            if (index >= 0) SelectedIndex = index;
+        }
+
+        private void UpdateButtonBounds()
+        {
+            _leftButton = new Rectangle(Bounds.X, Bounds.Y, Bounds.Height, Bounds.Height);
+            _rightButton = new Rectangle(Bounds.Right - Bounds.Height, Bounds.Y, Bounds.Height, Bounds.Height);
+        }
+
+        private void DrawButton(SpriteBatch batch, Rectangle rect, string symbol)
+        {
+            DrawClippedToBounds(batch, Texture, rect, Color.DarkGray * 0.8f);
+
             Vector2 size = Font.MeasureString(symbol);
-            Vector2 pos = new Vector2(
+            Vector2 pos = new(
                 rect.X + (rect.Width - size.X) / 2f,
                 rect.Y + (rect.Height - size.Y) / 2f
             );
 
-            spriteBatch.DrawString(Font, symbol, pos, Color.White);
+            batch.DrawString(Font, symbol, pos, Color.White);
         }
     }
 }

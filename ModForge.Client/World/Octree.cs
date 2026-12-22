@@ -1,5 +1,4 @@
 using System.Collections.Generic;
-using System.Linq;
 using Microsoft.Xna.Framework;
 using ModForge.Client.Blocks;
 
@@ -12,6 +11,10 @@ public class OctreeNode
     public OctreeNode[] Children;
 
     public bool IsLeaf => Children == null;
+
+    private BoundingBox ExpandedBounds => new(Bounds.Min - new Vector3(0.5f), Bounds.Max + new Vector3(0.5f));
+
+    public bool Intersects(BoundingBox area) => ExpandedBounds.Intersects(area);
 
     public OctreeNode(BoundingBox bounds)
     {
@@ -36,6 +39,18 @@ public class OctreeNode
             foreach (var child in Children)
                 child.Insert(block);
         }
+    }
+
+    public void Remove(Block block)
+    {
+        if (!Bounds.Intersects(block.BoundingBox))
+            return;
+
+        if (IsLeaf)
+            Blocks.Remove(block);
+        else
+            foreach (var child in Children)
+                child.Remove(block);
     }
 
     void Subdivide()
@@ -84,13 +99,14 @@ public class OctreeNode
     
     void RaycastNode(Ray ray, OctreeNode node, ref Block hitBlock, ref float closest)
     {
-        if (!ray.Intersects(node.Bounds, out float nodeDist) || nodeDist > closest)
+        if (!ray.Intersects(node.ExpandedBounds, out float nodeDist) || nodeDist > closest)
             return;
     
         if (node.IsLeaf)
         {
             foreach (var block in node.Blocks)
             {
+                if (block.IsFluid) continue;
                 float? d = ray.Intersects(block.BoundingBox);
                 if (d.HasValue && d.Value < closest)
                 {
@@ -101,20 +117,14 @@ public class OctreeNode
         }
         else
         {
-            // Traverse children ordered by distance
-            var ordered = node.Children
-                .Select(c => new { Node = c, Dist = ray.Intersects(c.Bounds) })
-                .Where(x => x.Dist.HasValue)
-                .OrderBy(x => x.Dist.Value);
-    
-            foreach (var child in ordered)
-                RaycastNode(ray, child.Node, ref hitBlock, ref closest);
+            foreach (var child in node.Children)
+                RaycastNode(ray, child, ref hitBlock, ref closest);
         }
     }
 
     public void Query(BoundingBox area, List<Block> result)
     {
-        if (!Bounds.Intersects(area))
+        if (!Intersects(area))
             return;
 
         if (IsLeaf)

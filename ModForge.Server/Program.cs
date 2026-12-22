@@ -26,26 +26,40 @@ else
     throw new ArgumentException("Usage: ModForge.Server [--save <directory> --port <port>]");
 
 var dbFactory = new DbFactory(Path.Combine(saveDir.FullName, "data.db"));
-var worldGenTypeStr = Path.GetFileNameWithoutExtension(saveDir.GetFiles("*.worldgen").FirstOrDefault()?.Name);
-var worldGenType = ModLoader.WorldGenerators().FirstOrDefault(type => type.FullName == worldGenTypeStr)
+var worldGenTypeStr = Path.GetFileNameWithoutExtension(saveDir.GetFiles("*.worldgen").FirstOrDefault()?.Name) ?? string.Empty;
+var worldGenType = ModLoader.ResolveWorldGenerator(worldGenTypeStr)
     ?? throw new InvalidOperationException($"World generator '{worldGenTypeStr}' was not found. Install its server mod in Mods.");
 var worldGen = (WorldGen)Activator.CreateInstance(worldGenType)!;
-var geometry = new WorldGeometry(dbFactory, worldGen);
+var blockRegistry = BlockRegistry.Create(ModLoader.LoadedAssemblies);
+var geometry = new WorldGeometry(dbFactory, worldGen, blockRegistry);
 var replication = new PlayerReplication(dbFactory, geometry);
-var inventory = new InventoryService(dbFactory, geometry);
+var inventory = new InventoryService(dbFactory, geometry, blockRegistry);
+var crafting = new CraftingService(inventory, blockRegistry, ModLoader.LoadedAssemblies);
 Server.Inventory = inventory;
 inventory.InventoryChanged += replication.NotifyInventoryChanged;
+var itemDrops = new ItemDropService(dbFactory, inventory, geometry);
+inventory.ItemDrops = itemDrops;
 var blocks = new BlockInteractionService(dbFactory, worldGen, inventory,
-    BlockRegistry.Create(ModLoader.LoadedAssemblies), geometry.Invalidate);
-var entities = new EntityService(dbFactory, geometry);
+    blockRegistry, geometry.Invalidate, itemDrops);
+var chunkRequests = new ChunkRequestService(dbFactory, worldGen, blocks, blockRegistry);
+var entities = new EntityService(dbFactory, geometry, ModLoader.LoadedAssemblies);
 Server.Commands.RegisterEntities(entities, replication.Teleport);
 Server.PlayerDisconnected += _ => replication.RefreshVisibility();
 Server.PlayerDisconnected += entities.ForgetObserver;
+Server.PlayerDisconnected += itemDrops.ForgetObserver;
 
 Server.PacketReceived += (sender, packet) =>
 {
     var client = (NetworkPlayer?)sender;
     if(client == null) return;
+    if (packet.Code == PingProtocol.Code)
+    {
+        if (client.Player == null || packet.Data.Length != PingProtocol.PayloadSize) return;
+        try { client.Stream.SendPacket(new(PingProtocol.Code, packet.Data)); }
+        catch (IOException exception) { Console.Error.WriteLine($"Ping response failed: {exception.Message}"); }
+        catch (ObjectDisposedException exception) { Console.Error.WriteLine($"Ping response failed: {exception.Message}"); }
+        return;
+    }
     if (blocks.HandlePacket(client, packet)) return;
     if (replication.HandleSelectedHotbarPacket(client, packet)) return;
     if (packet.Code == 15)
@@ -54,10 +68,12 @@ Server.PacketReceived += (sender, packet) =>
         {
             replication.UpdateRenderDistance(client, packet.Data[0]);
             entities.RefreshObserver(client);
+            itemDrops.RefreshObserver(client);
         }
         return;
     }
     if (inventory.HandlePacket(client, packet)) return;
+    if (crafting.HandlePacket(client, packet)) return;
 
     if(packet.Code == 0) // LOGIN MSG
     {
@@ -67,73 +83,44 @@ Server.PacketReceived += (sender, packet) =>
         {
             Server.Weather.SendTo(client);
             inventory.SendInitial(client);
+            crafting.SendCatalog(client);
             entities.RefreshObserver(client);
+            itemDrops.RefreshObserver(client);
         }
     }
     else if (packet.Code == ChatProtocol.ClientMessage)
         Server.Commands.HandleMessage(client, packet.Data);
     else if (packet.Code == 1) // GET CHUNK
     {
-        if(client.Player == null) return;
+        if (client.Player == null) return;
         if (packet.Data.Length != 3 * sizeof(int))
         {
             Console.WriteLine($"Invalid chunk request from {client.Player.Username}.");
             return;
         }
-        using var ctx = dbFactory.CreateDbContext();
-        var center = client.Player.GetChunkPosition(WorldSettings.ChunkSize);
-        
         var request = new ChunkRequestData();
         request.Deserialize(packet.Data);
-        int realX = request.X;
-        int realY = request.Y;
-        int realZ = request.Z;
-          if(Math.Abs((double)realX - center.X) > WorldSettings.MaxRenderDistance ||
-              Math.Abs((double)realY - center.Y) > WorldSettings.VerticalChunkRange ||
-              Math.Abs((double)realZ - center.Z) > WorldSettings.MaxRenderDistance) return;
-        var chunk = ctx.Chunks.FirstOrDefault(x => x.X == realX && x.Y == realY && x.Z == realZ);
-        if(chunk == null)
+        chunkRequests.TryQueue(client, request);
+    }
+    else if (packet.Code == ChunkBatchProtocol.RequestCode)
+    {
+        if (client.Player == null) return;
+        if (!ChunkBatchProtocol.TryReadRequest(packet.Data, out var batch))
         {
-            chunk = ctx.Chunks.Add(new Chunk()
-            {
-                X = realX,
-                Y = realY,
-                Z = realZ,
-                Blocks = worldGen.GetChunkBlocks(realX, realY, realZ)
-            }).Entity;
-            ctx.SaveChanges();
+            Console.Error.WriteLine($"Invalid chunk batch request from {client.Player.Username}.");
+            return;
         }
-        
-        var typeList = new List<string>();
-        var blockData = new List<BlockData>();
-        
-        foreach(var block in chunk.Blocks.Where(x => x.Surface))
+        chunkRequests.TryQueueBatch(client, batch);
+    }
+    else if (packet.Code == ChunkBatchProtocol.AreaCode)
+    {
+        if (client.Player == null) return;
+        if (!ChunkBatchProtocol.TryReadAreaRequest(packet.Data, out int id, out int x, out int y, out int z, out int radius))
         {
-            int typeid = typeList.IndexOf(block.Type);
-            if(typeid == -1)
-            {
-                typeList.Add(block.Type);
-                typeid = typeList.Count - 1;
-            }
-            blockData.Add(new()
-            {
-                X = block.X,
-                Y = block.Y,
-                Z = block.Z,
-                T = (byte)typeid
-            });
+            Console.Error.WriteLine($"Invalid chunk area request from {client.Player.Username}.");
+            return;
         }
-        //Console.WriteLine($"Sending chunk {chunk.X}, {chunk.Y}, {chunk.Z} with {blockData.Count} blocks to {client.Player.Username}");
-        client.Stream.SendPacket(new (1, new ChunkData
-        {
-            X = realX,
-            Y = realY,
-            Z = realZ,
-            Size = 16,
-            Blocks = [.. blockData],
-            TypeSet = [.. typeList]
-        }.Serialize()));
-        blocks.ChunkSent(client, realX, realY, realZ);
+        chunkRequests.QueueArea(client, id, x, y, z, radius);
     }
     else if(packet.Code == 2)
     {
@@ -155,26 +142,48 @@ Server.PacketReceived += (sender, packet) =>
         }
         replication.UpdateTransform(client, transform);
         entities.RefreshObserver(client);
+        itemDrops.RefreshObserver(client);
     }
     else if (packet.Code == 3 && packet.Data.Length == sizeof(int))
     {
         replication.Attack(client, packet.AsType<PlayerIdData>().Id);
         entities.RefreshAll();
+        itemDrops.RefreshAll();
     }
     else if (packet.Code == CombatProtocol.RequestCode && packet.Data.Length == 6)
     {
         replication.Combat(client, packet.Data[0], packet.Data[1], BinaryPrimitives.ReadInt32LittleEndian(packet.Data.AsSpan(2)), inventory);
         entities.RefreshAll();
+        itemDrops.RefreshAll();
+    }
+    else if (packet.Code == CombatProtocol.PredictedShotCode && packet.Data.Length == 10)
+    {
+        int id = BinaryPrimitives.ReadInt32LittleEndian(packet.Data.AsSpan(6));
+        bool accepted = packet.Data[0] == CombatProtocol.Shoot &&
+            replication.Combat(client, packet.Data[0], packet.Data[1],
+                BinaryPrimitives.ReadInt32LittleEndian(packet.Data.AsSpan(2)), inventory, id);
+        if (!accepted)
+        {
+            var result = new byte[5];
+            BinaryPrimitives.WriteInt32LittleEndian(result, id);
+            try { client.Stream.SendPacket(new(CombatProtocol.ShotResultCode, result)); }
+            catch (IOException exception) { Console.Error.WriteLine($"Shot response failed: {exception.Message}"); }
+            catch (ObjectDisposedException exception) { Console.Error.WriteLine($"Shot response failed: {exception.Message}"); }
+        }
+        entities.RefreshAll();
+        itemDrops.RefreshAll();
     }
     else if (packet.Code == 4 && packet.Data.Length == 0)
     {
         replication.Land(client);
         entities.RefreshObserver(client);
+        itemDrops.RefreshObserver(client);
     }
     else if (packet.Code == 5 && packet.Data.Length == 0)
     {
         replication.Respawn(client);
         entities.RefreshObserver(client);
+        itemDrops.RefreshObserver(client);
     }
     else if (packet.Code == 6 && packet.Data.Length == sizeof(int))
         replication.AcknowledgeCorrection(client, packet.AsType<PlayerIdData>().Id);
@@ -183,4 +192,7 @@ Server.PacketReceived += (sender, packet) =>
 };
 
 // Start server
-Server.Start();
+blocks.StartFlow();
+itemDrops.Start();
+try { Server.Start(); }
+finally { itemDrops.Stop(); blocks.StopFlow(); }

@@ -104,6 +104,19 @@ class BlockedWorld : WorldGen
 
 
 class SheepNetworkTests(ServerFixture):
+    def test_vertical_visibility_tracks_render_distance(self):
+        alice, _, _ = self.connect("Alice")
+        self.server.stdin.write("/op Alice\n")
+        self.server.stdin.flush()
+        receive(alice, 0, lambda payload: b"operator" in payload)
+        send_packet(alice, 8, b"/summon sheep 0 48 0")
+        receive(alice, 0, lambda payload: b"Summoned sheep" in payload)
+        send_packet(alice, 15, bytes((3,)))
+        entity_id, _, _, y, _ = struct.unpack("<qBfff", receive(alice, 20))
+        self.assertEqual(y, 48)
+        send_packet(alice, 15, bytes((2,)))
+        self.assertEqual(struct.unpack("<q", receive(alice, 21))[0], entity_id)
+
     def test_summon_visibility_and_teleport(self):
         alice, _, _ = self.connect("Alice")
         self.server.stdin.write("/op Alice\n")

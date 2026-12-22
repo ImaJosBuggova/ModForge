@@ -32,6 +32,18 @@ namespace ModForge.Client.Rendering
 
         }
 
+        public void DrawRange(Effect effect, int startIndex, int triangleCount)
+        {
+            if (VertexBuffer == null || IndexBuffer == null || effect == null) return;
+            GraphicsDevice.SetVertexBuffer(VertexBuffer);
+            GraphicsDevice.Indices = IndexBuffer;
+            foreach (var pass in effect.CurrentTechnique.Passes)
+            {
+                pass.Apply();
+                GraphicsDevice.DrawIndexedPrimitives(PrimitiveType.TriangleList, 0, startIndex, triangleCount);
+            }
+        }
+
         public void Dispose()
         {
             VertexBuffer?.Dispose();

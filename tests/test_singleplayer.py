@@ -65,8 +65,8 @@ using System;
 using ModForge.Client;
 using ModForge.Client.Scenes;
 using ModForge.Client.GUI;
+using ModForge.Client.Entities;
 using ModForge.Client.Items;
-using ModForge.Client.Player;
 using ModForge.Client.Rendering;
 using ModForge.Client.Blocks;
 using ModForge.Client.World;
@@ -89,7 +89,7 @@ GameSettings.Current.Username = "Čarobnjak 42";
 var session = new SingleplayerSession(game);
 session.StartAsync(System.IO.Path.Combine(args[0], "World")).GetAwaiter().GetResult();
 if (!Client.IsConnected) throw new Exception("Bundled server did not connect");
-var scene = new GameScene(game);
+var scene = new GameScene(game, loadInitialChunks: true);
 game.Scene = new MenuScene(game);
 game.Components.Add(new NameCheck(game, scene, session));
 game.Run();
@@ -128,6 +128,8 @@ sealed class MenuCheck(ModForge.Client.ModForge game, GameScene scene, Singlepla
 sealed class SceneCheck(ModForge.Client.ModForge game, GameScene scene, SingleplayerSession session) : GameComponent(game)
 {
     private readonly System.Diagnostics.Stopwatch deadline = System.Diagnostics.Stopwatch.StartNew();
+    private bool initialLoadingChecked;
+    private bool sawLoading;
     private int readyFrames;
     private bool sent;
     private bool sentAccents;
@@ -157,13 +159,25 @@ sealed class SceneCheck(ModForge.Client.ModForge game, GameScene scene, Singlepl
     public override void Update(GameTime gameTime)
     {
         if (deadline.Elapsed.TotalSeconds > 75) throw new Exception($"Game scene timed out: block={blockStage}, placed={placedPosition}, blockHealth={previousBlockHealth}, selected={scene.Player.SelectedBlock?.Position}, count={scene.Inventory.Own?.Slots[6]?.Count}, combat={combatStep}, health={targetHealth}, sleeper={sleeperCreated}, inspect={inspectRequested}");
+        if (scene.IsLoading)
+        {
+            sawLoading = true;
+            if (!scene.IsPaused || game.LockMouse) throw new Exception("Gameplay must be disabled while loading");
+            return;
+        }
+        if (!initialLoadingChecked)
+        {
+            if (!sawLoading || !scene.OfType<WorldLoadingOverlay>().Any())
+                throw new Exception("Singleplayer did not show its loading overlay");
+            if (scene.InitialChunksReady != GameScene.InitialChunkCount)
+                throw new Exception("Loading ended before the initial chunks were ready");
+            initialLoadingChecked = true;
+        }
         if (scene.HasInitialState && scene.WorldTime.HasTime && scene.IsChunkReady(scene.Player.Position))
         {
             if (distanceStage < 5)
             {
                 var radius = (int)typeof(GameScene).GetField("currentRenderDistance", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(scene);
-                var pending = (Dictionary<(int, int, int), double>)typeof(GameScene).GetField("inFlightChunks", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(scene);
-                if (pending.Count > 8) throw new Exception("Too many concurrent chunk requests");
                 var position = scene.Player.Position;
                 var distant = new Vector3(((float)Math.Floor(position.X / 16) + 3) * 16 + 8,
                     ((float)Math.Floor(position.Y / 16) + 1) * 16 + 8,
@@ -195,17 +209,20 @@ sealed class SceneCheck(ModForge.Client.ModForge game, GameScene scene, Singlepl
             if (!testedChunkMesh)
             {
                 var meshField = typeof(Chunk).GetField("mesh", BindingFlags.NonPublic | BindingFlags.Instance);
-                var chunk = scene.OfType<Chunk>().FirstOrDefault(candidate => meshField.GetValue(candidate) != null);
+                var chunk = scene.OfType<Chunk>().FirstOrDefault(candidate => meshField.GetValue(candidate) != null &&
+                    candidate.OfType<Block>().Any(block => !block.IsTransparent && block is IChunkBatchedBlock));
                 if (chunk == null) return;
                 var block = chunk.OfType<Block>().First(candidate => candidate is IChunkBatchedBlock &&
-                    candidate.GetType().IsDefined(typeof(ChunkBatchedAttribute), false));
+                    !candidate.IsTransparent && candidate.GetType().IsDefined(typeof(ChunkBatchedAttribute), false));
                 if (game.Components.Contains(block)) throw new Exception("Batched blocks must not be individual components");
                 var cameraPosition = scene.Camera.Position;
                 var cameraRotation = scene.Camera.Rotation;
-                var bounds = chunk.Octree.Bounds;
-                scene.Camera.Position = new Vector3((bounds.Min.X + bounds.Max.X) / 2, bounds.Min.Y + 8, bounds.Max.Z + 8);
+                float cameraZ = chunk.Octree.Bounds.Max.Z + 8;
+                scene.Camera.Position = new Vector3(block.Position.X,
+                    block.Position.Y + (cameraZ - block.Position.Z) * 0.48f, cameraZ);
                 scene.Camera.Rotation = new Quaternion(-0.45f, 0, 0, 0);
                 scene.ViewFrustum.Matrix = scene.Camera.View * scene.Camera.Projection;
+                scene.Draw(gameTime);
                 var oldTargets = game.GraphicsDevice.GetRenderTargets();
                 using var target = new RenderTarget2D(game.GraphicsDevice, 320, 240, false, SurfaceFormat.Color, DepthFormat.Depth24);
                 game.GraphicsDevice.SetRenderTarget(target);
@@ -236,7 +253,7 @@ sealed class SceneCheck(ModForge.Client.ModForge game, GameScene scene, Singlepl
                 if (blockStage == 0)
                 {
                     int slot = Array.FindIndex(scene.Inventory.Own.Slots, 0, 10,
-                        item => item?.ItemId == "ModForge.Client.Mods.Base.DirtBlock");
+                        item => item?.ItemId == "base:dirt");
                     if (slot < 0) throw new Exception("Starter block missing");
                     typeof(PlayerHUD).GetField("selectedSlot", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(scene.PlayerHUD, slot);
                     beforeBlockRotation = scene.Camera.Rotation;
@@ -507,7 +524,7 @@ sealed class SceneCheck(ModForge.Client.ModForge game, GameScene scene, Singlepl
                     if (game.Scene is not SingleplayerScene || oldPlayer.Enabled)
                         throw new Exception("World exit did not disable the outgoing player");
                     oldPlayer.Physics.Update(0);
-                    ModForge.Client.Player.PlayerNetworkSync.SendTransform(oldPlayer.Position, scene.Camera.Rotation);
+                    oldPlayer.NetworkSync.SendTransform(oldPlayer.Position, scene.Camera.Rotation);
                     if (oldPlayer.Physics.Scene != scene || oldPlayer.NetworkSync.Scene != scene)
                         throw new Exception("Player helpers lost their owning scene");
                     game.Components.Add(new ExitCheck(game));

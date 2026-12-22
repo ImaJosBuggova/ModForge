@@ -109,7 +109,11 @@ public static class Server
             {
                 var packet = player.Stream.HandlePacket();
                 if (packet is not NetworkPacket p) break;
-                lock (SyncRoot) PacketReceived?.Invoke(player, p);
+                if (p.Code is 1 or ChunkBatchProtocol.RequestCode or ChunkBatchProtocol.AreaCode or
+                    BlockInteractionProtocol.RequestCode or BlockInteractionProtocol.PredictedRequestCode or BlockInteractionProtocol.UnloadCode)
+                    PacketReceived?.Invoke(player, p);
+                else
+                    lock (SyncRoot) PacketReceived?.Invoke(player, p);
             }
         }
         catch (IOException ex)

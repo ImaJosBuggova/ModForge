@@ -5,12 +5,19 @@ using ModForge.Core.Network;
 
 namespace ModForge.Server;
 
-public class NetworkPlayer(TcpClient client)
+public class NetworkPlayer
 {
     private static int nextId;
     public readonly int Id = Interlocked.Increment(ref nextId);
-    public readonly TcpClient Client = client;
-    public readonly NetworkStream Stream = client.GetStream();
+    public readonly TcpClient Client;
+    public readonly NetworkStream Stream;
+
+    public NetworkPlayer(TcpClient client)
+    {
+        client.NoDelay = true;
+        Client = client;
+        Stream = client.GetStream();
+    }
     public Player? Player { get; set; }
     public bool Connected => Client.Connected;
     public bool HasTransform { get; set; }

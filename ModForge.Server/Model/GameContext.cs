@@ -14,5 +14,11 @@ public class GameContext(DbContextOptions<GameContext> options) : DbContext(opti
     {
         base.OnModelCreating(modelBuilder);
         modelBuilder.Entity<Block>().Property(block => block.Health).HasDefaultValue(20);
+        modelBuilder.Entity<Chunk>().HasIndex(chunk => new { chunk.X, chunk.Y, chunk.Z })
+            .HasDatabaseName("IX_Chunks_X_Y_Z");
+        modelBuilder.Entity<Block>().HasIndex("ChunkId", nameof(Block.X), nameof(Block.Y), nameof(Block.Z))
+            .HasDatabaseName("IX_Blocks_ChunkId_X_Y_Z");
+        modelBuilder.Entity<Block>().HasIndex("ChunkId", nameof(Block.Type))
+            .HasDatabaseName("IX_Blocks_ChunkId_Type");
     }
 }

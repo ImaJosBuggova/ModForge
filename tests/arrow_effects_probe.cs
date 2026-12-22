@@ -1,10 +1,12 @@
 using System.Collections;
+using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using ModForge.Client.Rendering;
+using ModForge.Client.Items;
 using ModForge.Client.Scenes;
 using ModForge.Core;
 using ModForge.Core.Network;
@@ -55,6 +57,9 @@ sealed class ProbeScene(ModForge.Client.ModForge game) : Scene(game)
         Server.Players.TryRemove(observer, out _);
 
         var scene = new GameScene(Game);
+        ModForge.Client.ModLoader.Mods.Add(typeof(ProbeArrow).Assembly);
+        using var itemRenderer = new ItemRenderer(scene);
+        typeof(GameScene).GetProperty("ItemRenderer")!.SetValue(scene, itemRenderer);
         scene.Camera.AspectRatio = 4f / 3f;
         scene.Camera.Position = new Vector3(0, 1.8f, 0);
         using var effects = new ArrowEffects(scene);
@@ -72,10 +77,28 @@ sealed class ProbeScene(ModForge.Client.ModForge game) : Scene(game)
         }
         var arrows = (IList)typeof(ArrowEffects).GetField("arrows", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(effects)!;
         void Advance(double seconds) => effects.Update(new GameTime(TimeSpan.FromSeconds(seconds), TimeSpan.FromSeconds(seconds)));
-        Check(Pixels() == 0 && arrows.Count == 0, "An unconfirmed shot must not be predicted");
+        Check(Pixels() == 0 && arrows.Count == 0, "Unexpected arrow before firing");
+        effects.Predict(100, scene.Camera.Position, Vector3.Forward, 0);
+        Check(arrows.Count == 1 && Pixels() > 0, "Predicted arrow must render without a server response");
+        var accepted = new byte[37];
+        BinaryPrimitives.WriteInt32LittleEndian(accepted, 100);
+        accepted[4] = 1;
+        echo.Data.CopyTo(accepted, 5);
+        effects.Process(new NetworkPacket(CombatProtocol.ShotResultCode, accepted));
+        Check(arrows.Count == 1, "Confirmation duplicated the predicted arrow");
+        Advance(1);
+        effects.Predict(101, scene.Camera.Position, Vector3.Forward, 0);
+        var rejected = new byte[5];
+        BinaryPrimitives.WriteInt32LittleEndian(rejected, 101);
+        effects.Process(new NetworkPacket(CombatProtocol.ShotResultCode, rejected));
+        Check(arrows.Count == 0, "Rejected predicted arrow was not removed");
+        effects.Predict(102, scene.Camera.Position, Vector3.Forward, 0);
+        Advance(6);
+        Check(arrows.Count == 0, "Timed-out predicted arrow remained visible");
         Check(effects.Process(echo) && arrows.Count == 1, "A server echo must create exactly one effect");
         Advance(0.05);
         Check(Pixels() >= 2, "The shooter's arrow is not visible beyond the near plane");
+        Check(ProbeArrow.ModelReads > 0, "Flying arrow did not use the registered item model");
         Advance(0.15);
         Check(Pixels() > 0, "The shooter's arrow disappeared at a slower frame rate");
         Advance(0.2);
@@ -106,7 +129,7 @@ sealed class ProbeScene(ModForge.Client.ModForge game) : Scene(game)
         Check(Pixels() >= 2, "Near-vertical shooter arrow is not visible");
         Advance(1);
 
-        var remote = new ModForge.Client.Player.RemotePlayer(scene, new PlayerStateData {
+        var remote = new ModForge.Client.Entities.RemotePlayer(scene, new PlayerStateData {
             Id = 42, Username = "target", Transform = new PlayerTransformData { PositionZ = -5 } });
         remote.Apply(new PlayerStateData { Id = 42, Username = "target", Transform = new PlayerTransformData { PositionZ = -5 } }, true);
         var players = (IDictionary)typeof(GameScene).GetField("players", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(scene)!;
@@ -118,7 +141,7 @@ sealed class ProbeScene(ModForge.Client.ModForge game) : Scene(game)
         Check(Math.Abs(distance - 4.7f) < 0.01f, "Remote target must limit the authoritative ray");
         Advance(1);
 
-        var local = new ModForge.Client.Player.Player(scene) { Position = new Vector3(0, 0, -5) };
+        var local = new ModForge.Client.Entities.Player(scene) { Position = new Vector3(0, 0, -5) };
         typeof(GameScene).GetProperty("Player")!.SetValue(scene, local);
         scene.Camera.Position = new Vector3(0, 1.8f, -5);
         shot.TargetId = 999;
@@ -134,5 +157,23 @@ sealed class ProbeScene(ModForge.Client.ModForge game) : Scene(game)
         GraphicsDevice.SetRenderTargets(oldTargets);
         Console.WriteLine("arrow effects passed");
         Game.Exit();
+    }
+
+    public sealed class ProbeArrow : Item
+    {
+        public static int ModelReads;
+        public override string Id => CombatProtocol.Arrow;
+        public override string Name => "Probe arrow";
+        public override string Icon => "A";
+        public override Color Color => Color.White;
+        public override IReadOnlyList<ItemPart> Model
+        {
+            get
+            {
+                ModelReads++;
+                return [new(new Vector3(0.06f, 0.9f, 0.06f), new Vector3(0, 0.45f, 0), Color.White)];
+            }
+        }
+        public override void Use(GameScene scene) { }
     }
 }

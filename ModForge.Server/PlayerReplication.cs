@@ -72,14 +72,15 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
         var next = Position(transform);
         double elapsed = Math.Min(1, Stopwatch.GetElapsedTime(connection.LastMovementTicks).TotalSeconds);
         connection.LastMovementTicks = Stopwatch.GetTimestamp();
-        connection.MovementCredit = Math.Min(5.75, connection.MovementCredit + elapsed * 7.875);
+        connection.MovementCredit = Math.Min(7.875, connection.MovementCredit + elapsed * 7.875);
         connection.UpCredit = Math.Min(10.5, connection.UpCredit + elapsed * 10.5);
         connection.DownCredit = Math.Min(55.5, connection.DownCredit + elapsed * 55);
         double horizontal = Math.Sqrt(Math.Pow(next.X - old.X, 2) + Math.Pow(next.Z - old.Z, 2));
         float vertical = next.Y - old.Y;
+        bool swimming = geometry.IntersectsFluid(old) || geometry.IntersectsFluid(next);
         bool valid = horizontal <= connection.MovementCredit &&
             vertical <= connection.UpCredit && -vertical <= connection.DownCredit &&
-            next.Y <= connection.GroundHeight + 1.9f &&
+            (swimming || next.Y <= connection.GroundHeight + 1.9f) &&
             transform.RotationX >= -MathF.PI / 2 && transform.RotationX <= MathF.PI / 2 &&
             geometry.PathClear(old, new Vector3(next.X, old.Y, old.Z)) &&
             geometry.PathClear(new Vector3(next.X, old.Y, old.Z), new Vector3(next.X, old.Y, next.Z)) &&
@@ -99,8 +100,8 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
         if (vertical > 0) connection.UpCredit -= vertical;
         else connection.DownCredit += vertical;
         bool grounded = geometry.IsGrounded(next);
-        if (grounded) connection.GroundHeight = next.Y;
-        connection.FallStartY = Math.Max(connection.FallStartY, transform.PositionY);
+        if (grounded || swimming) connection.GroundHeight = next.Y;
+        connection.FallStartY = swimming ? next.Y : Math.Max(connection.FallStartY, transform.PositionY);
         connection.Transform = transform;
         SaveTransform(connection);
         if (grounded) Land(connection);
@@ -135,29 +136,35 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
         Damage(target, AttackDamage);
     }
 
-    public void Combat(NetworkPlayer attacker, byte action, int slot, int targetId, InventoryService inventory)
+    public bool Combat(NetworkPlayer attacker, byte action, int slot, int targetId, InventoryService inventory, int? predictionId = null)
     {
         if (attacker.Player == null || !attacker.HasTransform || attacker.AwaitingCorrection ||
             attacker.Stats.Get<int>("Health").Value <= 0 || slot < 0 || slot >= 10 || targetId < 0 ||
-            DateTime.UtcNow - attacker.LastAttackUtc < AttackCooldown) return;
-        if (action != CombatProtocol.Melee && action != CombatProtocol.Shoot && action != CombatProtocol.Heal) return;
+            DateTime.UtcNow - attacker.LastAttackUtc < AttackCooldown) return false;
+        if (action != CombatProtocol.Melee && action != CombatProtocol.Shoot && action != CombatProtocol.Heal) return false;
         var held = inventory.GetSlot(attacker, slot);
-        if (action == CombatProtocol.Shoot && held?.ItemId != CombatProtocol.Bow) return;
-        if (action == CombatProtocol.Heal && held != null) return;
+        if (action == CombatProtocol.Shoot && held?.ItemId != CombatProtocol.Bow) return false;
+        if (action == CombatProtocol.Heal && held != null) return false;
 
         var target = Server.Players.Keys.FirstOrDefault(player => player.Id == targetId && player != attacker &&
             player.Connected && player.HasTransform && player.Stats.Get<int>("Health").Value > 0);
         bool hit = target != null && attacker.VisiblePlayers.Contains(targetId) && CanTarget(attacker, target,
             action == CombatProtocol.Shoot ? CombatProtocol.BowRange : CombatProtocol.MeleeRange);
-        if (action != CombatProtocol.Shoot && !hit) return;
+        if (action != CombatProtocol.Shoot && !hit) return false;
+        if (action == CombatProtocol.Melee && held?.ItemId == CombatProtocol.Sword &&
+            !inventory.TryWearItem(attacker, slot, held)) return false;
         if (action == CombatProtocol.Shoot)
         {
-            if (!inventory.ConsumeOne(attacker, CombatProtocol.Arrow)) return;
+            if (!inventory.ConsumeOne(attacker, CombatProtocol.Arrow)) return false;
             NotifyInventoryChanged(attacker);
         }
         attacker.LastAttackUtc = DateTime.UtcNow;
-        if (action == CombatProtocol.Shoot) BroadcastArrow(attacker, hit ? target!.Id : 0);
-        if (!hit) return;
+        if (action == CombatProtocol.Shoot)
+        {
+            if (predictionId.HasValue) BroadcastPredictedArrow(attacker, hit ? target!.Id : 0, predictionId.Value);
+            else BroadcastArrow(attacker, hit ? target!.Id : 0);
+        }
+        if (!hit) return true;
         if (action == CombatProtocol.Heal)
         {
             var health = target!.Stats.Get<int>("Health");
@@ -171,9 +178,16 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
         }
         else Damage(target!, action == CombatProtocol.Shoot ? ArrowDamage :
             held?.ItemId == CombatProtocol.Sword ? SwordDamage : AttackDamage);
+        return true;
     }
 
     private static void BroadcastArrow(NetworkPlayer attacker, int targetId)
+        => SendArrow(attacker, targetId, null);
+
+    private static void BroadcastPredictedArrow(NetworkPlayer attacker, int targetId, int predictionId)
+        => SendArrow(attacker, targetId, predictionId);
+
+    private static void SendArrow(NetworkPlayer attacker, int targetId, int? predictionId)
     {
         var transform = attacker.Transform;
         var direction = new Vector3(-MathF.Sin(transform.RotationY) * MathF.Cos(transform.RotationX),
@@ -187,7 +201,17 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
         var packet = new NetworkPacket(CombatProtocol.ArrowEvent, shot.Serialize());
         foreach (var observer in Server.Players.Keys.Where(player => player.Player != null && player.Connected &&
                      (player == attacker || player.VisiblePlayers.Contains(attacker.Id))))
-            Send(observer, packet);
+        {
+            if (observer == attacker && predictionId.HasValue)
+            {
+                var response = new byte[5 + packet.Data.Length];
+                System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(response, predictionId.Value);
+                response[4] = 1;
+                packet.Data.CopyTo(response, 5);
+                Send(observer, new(CombatProtocol.ShotResultCode, response));
+            }
+            else Send(observer, packet);
+        }
     }
 
     private bool CanTarget(NetworkPlayer attacker, NetworkPlayer target, float range)
@@ -312,7 +336,7 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
 
     private static bool InRange(PlayerTransformData a, PlayerTransformData b, int distance) =>
         Math.Abs(Math.Floor((double)a.PositionX / WorldSettings.ChunkSize) - Math.Floor((double)b.PositionX / WorldSettings.ChunkSize)) <= distance &&
-        Math.Abs(Math.Floor((double)a.PositionY / WorldSettings.ChunkSize) - Math.Floor((double)b.PositionY / WorldSettings.ChunkSize)) <= WorldSettings.VerticalChunkRange &&
+        Math.Abs(Math.Floor((double)a.PositionY / WorldSettings.ChunkSize) - Math.Floor((double)b.PositionY / WorldSettings.ChunkSize)) <= distance &&
         Math.Abs(Math.Floor((double)a.PositionZ / WorldSettings.ChunkSize) - Math.Floor((double)b.PositionZ / WorldSettings.ChunkSize)) <= distance;
 
     public void Damage(NetworkPlayer player, int amount)

@@ -6,7 +6,7 @@ using ModForge.Client.Scenes;
 
 namespace ModForge.Client.GUI;
 
-public class GUIText(Scene scene) : Object2D(scene)
+public class GUIText(Scene scene) : GUIElement(scene)
 {
     public string Text;
     public SpriteFont Font;
@@ -23,6 +23,8 @@ public class GUIText(Scene scene) : Object2D(scene)
     public override void Draw(GameTime gameTime)
     {
         spriteBatch.Begin();
+        DrawBackground(spriteBatch);
+        DrawBorder(spriteBatch);
         spriteBatch.DrawString(Font, Text, new Vector2(Bounds.X, Bounds.Y), Color);
         spriteBatch.End();
     }

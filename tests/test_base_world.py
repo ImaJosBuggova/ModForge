@@ -99,7 +99,7 @@ class BaseWorldTests(unittest.TestCase):
                         time.sleep(0.05)
 
                 save = directory / "Saves" / "BaseWorld"
-                self.assertTrue((save / "ModForge.Server.World.BaseWorldGen.worldgen").exists())
+                self.assertTrue((save / "BaseMod.Server.BaseWorldGen.worldgen").exists())
                 send_packet(client, 0, b"BaseTester")
                 self.assertEqual(struct.unpack("<5f", receive(client, 5)), (0, 1, 0, 0, 0))
                 receive(client, 4)
@@ -124,14 +124,14 @@ class BaseWorldTests(unittest.TestCase):
                     offset += 4
                     names.append(first[offset:offset + length].decode())
                     offset += length
-                self.assertIn("ModForge.Client.Mods.Base.GrassBlock", names)
+                self.assertIn("BaseMod.Client.GrassBlock", names)
                 self.assertEqual(struct.unpack_from("<3iB", first, offset), (0, 0, 0, 16))
                 self.assertGreater(struct.unpack_from("<i", first, offset + 13)[0], 0)
                 chunk(-1, -1, 0)
                 with sqlite3.connect(save / "data.db") as database:
                     block_types = {row[0] for row in database.execute("SELECT DISTINCT Type FROM Blocks")}
-                self.assertTrue({"ModForge.Client.Mods.Base.GrassBlock", "ModForge.Client.Mods.Base.DirtBlock",
-                                 "ModForge.Client.Mods.Base.StoneBlock"}.issubset(block_types))
+                self.assertTrue({"BaseMod.Client.GrassBlock", "BaseMod.Client.DirtBlock",
+                                 "BaseMod.Client.StoneBlock"}.issubset(block_types))
             finally:
                 if client is not None:
                     client.close()

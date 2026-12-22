@@ -6,11 +6,17 @@ using ModForge.Client.Scenes;
 
 namespace ModForge.Client.GUI;
 
-public class Button(GameObject parent) : Object2D(parent)
+public class Button : GUIElement
 {
+    public Button(GameObject parent) : base(parent) => BackgroundColor = Color.White;
+
     public string Text;
     public SpriteFont Font;
-    public Texture2D Texture = Utils.BlankTexture(parent.GraphicsDevice);
+    public Texture2D Texture
+    {
+        get => BackgroundTexture ?? Utils.BlankTexture(GraphicsDevice);
+        set => BackgroundTexture = value;
+    }
 
     public Color NormalColor = Color.White;
     public Color HoverColor = Color.LightGray;
@@ -54,7 +60,8 @@ public class Button(GameObject parent) : Object2D(parent)
     {
         spriteBatch.Begin();
         
-        spriteBatch.Draw(Texture, Bounds, IsPressed ? PressColor : (IsHovered ? HoverColor : NormalColor));
+        DrawBackground(spriteBatch, Bounds, IsPressed ? PressColor : (IsHovered ? HoverColor : NormalColor));
+        DrawBorder(spriteBatch);
 
         // draw text centered
         if (!string.IsNullOrEmpty(Text))

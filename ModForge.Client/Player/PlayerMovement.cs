@@ -1,7 +1,7 @@
 using Microsoft.Xna.Framework;
 using ModForge.Client.Scenes;
 
-namespace ModForge.Client.Player;
+namespace ModForge.Client.Entities;
 
 public class PlayerMovement
 {

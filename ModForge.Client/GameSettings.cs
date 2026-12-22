@@ -2,10 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Xna.Framework.Input;
 using ModForge.Core;
 
 namespace ModForge.Client;
+
+public enum ShadowQualityLevel { None, Low, Medium, High }
+public enum TextureQualityLevel { Low, Medium, High }
 
 public class GameSettings
 {
@@ -14,13 +18,61 @@ public class GameSettings
     public const float MaxSensitivity = 0.01f;
     public const string DefaultUsername = "Player";
     public const int MaxUsernameLength = 24;
+    public const int DefaultLightDistance = 3;
+    public const int MaxLightDistance = 20;
 
     public float MouseSensitivity { get; set; } = DefaultSensitivity;
     public int RenderDistance { get; set; } = WorldSettings.MinRenderDistance;
+    private int lightDistance = DefaultLightDistance;
+    public int LightDistance
+    {
+        get => lightDistance;
+        set => lightDistance = Math.Clamp(value, 0, MaxLightDistance);
+    }
+    public bool VSync { get; set; } = true;
+    private bool ambientOcclusion = true;
+    public bool AmbientOcclusion
+    {
+        get => ambientOcclusion;
+        set
+        {
+            if (ambientOcclusion == value) return;
+            ambientOcclusion = value;
+            if (ReferenceEquals(this, Current)) AmbientOcclusionChanged?.Invoke();
+        }
+    }
+    private ShadowQualityLevel shadowQuality = ShadowQualityLevel.High;
+    public ShadowQualityLevel ShadowQuality
+    {
+        get => shadowQuality;
+        set => shadowQuality = Enum.IsDefined(value) ? value : ShadowQualityLevel.High;
+    }
+    private TextureQualityLevel textureQuality = TextureQualityLevel.High;
+    public TextureQualityLevel TextureQuality
+    {
+        get => textureQuality;
+        set
+        {
+            var quality = Enum.IsDefined(value) ? value : TextureQualityLevel.High;
+            if (textureQuality == quality) return;
+            textureQuality = quality;
+            TextureQualityChanged?.Invoke(quality);
+        }
+    }
+
+    [JsonIgnore]
+    public bool SunShadows
+    {
+        get => ShadowQuality != ShadowQualityLevel.None;
+        set => ShadowQuality = value ? ShadowQualityLevel.High : ShadowQualityLevel.None;
+    }
+
     public string Username { get; set; } = DefaultUsername;
     public Dictionary<string, string> Bindings { get; set; } = new();
 
     public static GameSettings Current { get; private set; } = new();
+    public static event Action<TextureQualityLevel> TextureQualityChanged;
+    public static event Action AmbientOcclusionChanged;
     public static string LastError { get; private set; }
     private static readonly string SettingsPath = Path.Combine(SettingsDirectory(), "ModForge", "client-settings.json");
 
@@ -39,10 +91,20 @@ public class GameSettings
         try
         {
             if (File.Exists(SettingsPath))
-                Current = JsonSerializer.Deserialize<GameSettings>(File.ReadAllText(SettingsPath)) ?? new();
+            {
+                string json = File.ReadAllText(SettingsPath);
+                Current = JsonSerializer.Deserialize<GameSettings>(json) ?? new();
+                using var document = JsonDocument.Parse(json);
+                if (!document.RootElement.TryGetProperty(nameof(ShadowQuality), out _) &&
+                    document.RootElement.TryGetProperty(nameof(SunShadows), out var legacyShadows) &&
+                    legacyShadows.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    Current.SunShadows = legacyShadows.GetBoolean();
+            }
             Current.MouseSensitivity = float.IsFinite(Current.MouseSensitivity)
                 ? Math.Clamp(Current.MouseSensitivity, MinSensitivity, MaxSensitivity) : DefaultSensitivity;
             Current.RenderDistance = Math.Clamp(Current.RenderDistance, WorldSettings.MinRenderDistance, WorldSettings.MaxRenderDistance);
+            if (!Enum.IsDefined(Current.ShadowQuality)) Current.ShadowQuality = ShadowQualityLevel.High;
+            if (!Enum.IsDefined(Current.TextureQuality)) Current.TextureQuality = TextureQualityLevel.High;
             Current.Username = NormalizeUsername(Current.Username);
             if (Current.Bindings != null)
             {
