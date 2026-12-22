@@ -17,12 +17,14 @@ public sealed class LocalServerStressTest
     private int playerCount;
     private sealed class Bot
     {
-        public Bot(ClientConnection connection)
+        public Bot(ClientConnection connection, int seed)
         {
             Connection = connection;
+            Seed = seed;
         }
 
         public ClientConnection Connection { get; }
+        public int Seed { get; }
         public bool CountedAsConnected;
     }
 
@@ -74,6 +76,7 @@ public sealed class LocalServerStressTest
     {
         var workers = new List<Task>(playerCount);
         string runId = Guid.NewGuid().ToString("N")[..8];
+        long runSeed = Random.Shared.NextInt64();
         try
         {
             for (int index = 0; index < playerCount; index++)
@@ -81,14 +84,14 @@ public sealed class LocalServerStressTest
                 cancellationToken.ThrowIfCancellationRequested();
                 await ThrowIfWorkerStoppedAsync(workers);
                 var connection = await ClientConnection.ConnectAsync(address.ToString(), port, $"Stress{runId}{index:D3}", cancellationToken);
-                var bot = new Bot(connection);
+                var bot = new Bot(connection, unchecked((int)(runSeed + index * 7_919L)));
                 lock (botsLock) bots.Add(bot);
                 bot.CountedAsConnected = true;
                 Interlocked.Increment(ref connected);
                 workers.Add(RunBotAsync(bot, index, cancellationToken));
 
                 if (index + 1 < playerCount)
-                    await Task.Delay(50, cancellationToken);
+                    await Task.Delay(500, cancellationToken);
             }
 
             Volatile.Write(ref phase, "Running");
@@ -144,8 +147,11 @@ public sealed class LocalServerStressTest
             packet.Code == ChunkBatchProtocol.EmptyChunksCode, TimeSpan.FromSeconds(30), cancellationToken);
         Interlocked.Increment(ref ready);
 
+        var rng = new Random(bot.Seed);
+        float step = 0.15f + (float)rng.NextDouble() * 0.30f; // 1.5-4.5 blocks/s at the 100 ms tick
+        (float targetX, float targetZ) = NewTarget(initial.PositionX, initial.PositionZ, rng);
+        int standing = 0;
         int tick = 0;
-        float phase = index * 0.17f;
         while (true)
         {
             await Task.Delay(TickMilliseconds, cancellationToken);
@@ -153,14 +159,37 @@ public sealed class LocalServerStressTest
             if (!bot.Connection.IsConnected)
                 throw new IOException("The server closed a stress-test connection.");
 
-            float angle = (tick * 0.08f + phase) % MathF.Tau;
+            if (standing > 0)
+            {
+                standing--;
+            }
+            else
+            {
+                float dx = targetX - initial.PositionX;
+                float dz = targetZ - initial.PositionZ;
+                float distance = MathF.Sqrt(dx * dx + dz * dz);
+                if (distance < 0.5f)
+                {
+                    (targetX, targetZ) = NewTarget(initial.PositionX, initial.PositionZ, rng);
+                }
+                else
+                {
+                    float advance = MathF.Min(distance, step);
+                    initial.PositionX += dx / distance * advance;
+                    initial.PositionZ += dz / distance * advance;
+                    initial.RotationY = (float)MathF.Atan2(dz, dx);
+                }
+                if (rng.NextDouble() < 0.05)
+                    standing = 1 + rng.Next(5);
+            }
+
             var transform = new PlayerTransformData
             {
-                PositionX = initial.PositionX + MathF.Cos(angle) * 0.25f,
+                PositionX = initial.PositionX,
                 PositionY = initial.PositionY,
-                PositionZ = initial.PositionZ + MathF.Sin(angle) * 0.25f,
+                PositionZ = initial.PositionZ,
                 RotationX = 0,
-                RotationY = angle
+                RotationY = initial.RotationY
             };
             Send(bot, 2, transform.Serialize(), cancellationToken);
 
@@ -185,6 +214,13 @@ public sealed class LocalServerStressTest
             await worker;
             throw new IOException("A simulated player stopped unexpectedly.");
         }
+    }
+
+    private static (float x, float z) NewTarget(float x, float z, Random rng)
+    {
+        float angle = (float)(rng.NextDouble() * MathF.Tau);
+        float radius = 2f + (float)rng.NextDouble() * 6f; // 2-8 blocks around the spawn
+        return (x + MathF.Cos(angle) * radius, z + MathF.Sin(angle) * radius);
     }
 
     private static void Send(Bot bot, byte code, byte[] data, CancellationToken cancellationToken)
