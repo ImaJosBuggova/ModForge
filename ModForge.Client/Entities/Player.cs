@@ -22,6 +22,10 @@ public class Player(GameScene scene) : Entity(scene)
 
     BoundingBoxRenderer boundingBoxRenderer;
     BasicEffect boundingBoxEffect;
+    private readonly PhysicsClock physicsClock = new();
+    private Vector3 previousPhysicsPosition;
+    private bool physicsPositionInitialized;
+    private bool pendingJump;
 
     public override BoundingBox Bounds => PlayerBounds;
 
@@ -54,9 +58,14 @@ public class Player(GameScene scene) : Entity(scene)
 
     public override void Update(GameTime gameTime)
     {
-        if (!ReferenceEquals(Game.Scene, scene) || !scene.HasInitialState || IsDead) return;
+        if (!ReferenceEquals(Game.Scene, scene) || !scene.HasInitialState || IsDead)
+        {
+            ResetPhysicsTimeline();
+            return;
+        }
         if (scene.IsLoading)
         {
+            ResetPhysicsTimeline();
             scene.Camera.Position = Position + new Vector3(0, 1.8f, 0);
             return;
         }
@@ -66,15 +75,35 @@ public class Player(GameScene scene) : Entity(scene)
         bool worldReady = scene.IsChunkReady(Position);
         if (worldReady)
         {
-            if (!scene.IsPaused)
+            if (!physicsPositionInitialized)
             {
-                Vector3 horizontal = Movement.GetHorizontalMovement(delta, scene.Camera.Rotation);
-                Vector3 beforeMovement = Position;
-                Physics.MoveHorizontal(horizontal);
-                if (Position != beforeMovement) NetworkSync.EnsurePath(beforeMovement);
+                previousPhysicsPosition = Position;
+                physicsPositionInitialized = true;
             }
-            Physics.Update(delta);
+            if (scene.IsPaused) pendingJump = false;
+            else pendingJump |= scene.InputManager.IsJustPressed("Jump");
+            physicsClock.Advance(gameTime.ElapsedGameTime.TotalSeconds);
+            while (physicsClock.TakeStep())
+            {
+                previousPhysicsPosition = Position;
+                Vector3 beforeMovement = Position;
+                if (!scene.IsPaused)
+                {
+                    Vector3 horizontal = Movement.GetHorizontalMovement((float)PhysicsClock.Step, scene.Camera.Rotation);
+                    Physics.MoveHorizontal(horizontal);
+                    if (Position != beforeMovement) NetworkSync.EnsurePath(beforeMovement);
+                }
+                Physics.Update((float)PhysicsClock.Step, pendingJump && !scene.IsPaused,
+                    !scene.IsPaused && scene.InputManager.IsPressed("Jump"));
+                pendingJump = false;
+                if (Physics.JustLanded)
+                {
+                    NetworkSync.SendTransform(Position, scene.Camera.Rotation);
+                    Client.TrySend(new(4, []));
+                }
+            }
         }
+        else ResetPhysicsTimeline();
 
         // update camera
         var mouse = Mouse.GetState();
@@ -83,7 +112,9 @@ public class Player(GameScene scene) : Entity(scene)
             GraphicsDevice.Viewport.Height / 2
         );
 
-        scene.Camera.Position = Position + new Vector3(0, 1.8f, 0);
+        var cameraPosition = worldReady && physicsPositionInitialized
+            ? Vector3.Lerp(previousPhysicsPosition, Position, physicsClock.Alpha) : Position;
+        scene.Camera.Position = cameraPosition + new Vector3(0, 1.8f, 0);
         if (!scene.IsPaused)
             scene.Camera.Rotation = new Quaternion(MathHelper.Clamp(
                 scene.Camera.Rotation.X - ((mouse.Y - center.Y) * GameSettings.Current.MouseSensitivity), -MathHelper.PiOver2 + 0.01f, MathHelper.PiOver2 - 0.01f),
@@ -94,12 +125,6 @@ public class Player(GameScene scene) : Entity(scene)
 
         // Networking
         NetworkSync.Update(delta);
-        if (worldReady && Physics.JustLanded)
-        {
-            NetworkSync.SendTransform(Position, scene.Camera.Rotation);
-            Client.TrySend(new(4, []));
-        }
-
         // update selected block
         try
         {
@@ -124,6 +149,13 @@ public class Player(GameScene scene) : Entity(scene)
         {
             // Ingored
         }
+    }
+
+    internal void ResetPhysicsTimeline()
+    {
+        physicsClock.Reset();
+        physicsPositionInitialized = false;
+        pendingJump = false;
     }
 
     public override void Draw(GameTime gameTime)

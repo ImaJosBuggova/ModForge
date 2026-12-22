@@ -34,6 +34,7 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
     public BlockInteractionController.BlockPredictions BlockPredictions { get; private set; }
     private FluidPrediction fluidPrediction;
     private ClientLighting lighting;
+    private readonly IncomingPackets incomingPackets = new();
     private float meshDaylight = -1f;
     public PlayerVisualFeedback VisualFeedback { get; } = new();
     public EntityManager Entities { get; private set; }
@@ -130,7 +131,7 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
         VisualFeedback.Update((float)gameTime.ElapsedGameTime.TotalSeconds);
         BlockPredictions.Update(gameTime.ElapsedGameTime.TotalSeconds);
         fluidPrediction.Update(gameTime.ElapsedGameTime.TotalSeconds);
-        while (Client.TryReceive(out var packet))
+        while (incomingPackets.TryReceive(out var packet, out var decodedChunks))
         {
             if (DebugOverlay.Process(packet)) continue;
             if (WorldTime.Process(packet)) continue;
@@ -144,21 +145,11 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
                 Chat.AddMessage(System.Text.Encoding.UTF8.GetString(packet.Data));
             else if (packet.Code == 1)
             {
-                AcceptChunk(packet.AsType<ChunkData>(), gameTime);
+                AcceptChunk(decodedChunks[0], gameTime);
             }
             else if (packet.Code == ChunkBatchProtocol.ResponseCode)
             {
-                if (!ChunkBatchProtocol.TryReadResponse(packet.Data, out var snapshots))
-                {
-                    Console.Error.WriteLine("Invalid chunk batch response.");
-                    continue;
-                }
-                foreach (var snapshot in snapshots)
-                {
-                    var data = new ChunkData();
-                    data.Deserialize(snapshot);
-                    AcceptChunk(data, gameTime);
-                }
+                foreach (var data in decodedChunks) AcceptChunk(data, gameTime);
             }
             else if (packet.Code == ChunkBatchProtocol.EmptyChunksCode)
             {
@@ -210,6 +201,7 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
                 var transform = packet.AsType<PlayerTransformData>();
                 Player.Position = new Vector3(transform.PositionX, transform.PositionY, transform.PositionZ);
                 Player.Physics.Reset();
+                Player.ResetPhysicsTimeline();
                 Camera.Rotation = new Quaternion(transform.RotationX, transform.RotationY, 0, 0);
                 Player.NetworkSync.Reset(Player.Position, Camera.Rotation);
                 currentChunk = null;
@@ -220,6 +212,7 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
                 var correction = packet.AsType<MovementCorrectionData>();
                 Player.Position = new Vector3(correction.Transform.PositionX, correction.Transform.PositionY, correction.Transform.PositionZ);
                 Player.Physics.Reset();
+                Player.ResetPhysicsTimeline();
                 Camera.Rotation = new Quaternion(correction.Transform.RotationX, correction.Transform.RotationY, 0, 0);
                 Player.NetworkSync.Reset(Player.Position, Camera.Rotation);
                 currentChunk = null;

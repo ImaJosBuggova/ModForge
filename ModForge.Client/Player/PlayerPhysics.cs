@@ -24,7 +24,11 @@ public class PlayerPhysics(Player player) : GameObject(player)
     public bool IsGrounded { get; private set; }
     public bool JustLanded { get; private set; }
 
-    public void Update(float delta)
+    public void Update(float delta) =>
+        Update(delta, !Scene.IsPaused && Scene.InputManager.IsJustPressed("Jump"),
+            !Scene.IsPaused && Scene.InputManager.IsPressed("Jump"));
+
+    internal void Update(float delta, bool jumpPressed, bool jumpHeld)
     {
         bool wasGrounded = IsGrounded;
         bool swimming = TouchesFluid();
@@ -32,12 +36,12 @@ public class PlayerPhysics(Player player) : GameObject(player)
         if (swimming)
         {
             _verticalVelocity = Math.Max(_verticalVelocity, -3f);
-            if (!Scene.IsPaused && Scene.InputManager.IsPressed("Jump"))
+            if (jumpHeld || jumpPressed)
                 _verticalVelocity = 3f;
         }
 
         // Jump
-        if (!Scene.IsPaused && IsGrounded && Scene.InputManager.IsJustPressed("Jump"))
+        if (IsGrounded && jumpPressed)
         {
             _verticalVelocity = JumpVelocity;
             IsGrounded = false;
