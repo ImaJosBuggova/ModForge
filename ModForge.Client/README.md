@@ -17,6 +17,14 @@ uploada u KiB/s. Mrežne brzine broje dovršene pakete i njihova zaglavlja, bez
 TCP/IP overheada; vrijednosti se osvježavaju otprilike jednom u sekundi.
 Ping zahtijeva podršku servera iste verzije; bez odgovora prikazuje se N/A.
 
+U Multiplayer izborniku opcija `Local stress test` pokreće broj simuliranih
+klijenata zadan u polju `Bot count` (1-200, zadano 200), samo prema loopback
+adresi (`127.0.0.1` ili `::1`).
+Svaki klijent šalje kretanje svakih 100 ms i pokušaj postavljanja bloka svake
+dvije sekunde; pokušaji su namjerno izvan dosega kako test ne bi mijenjao svijet.
+Spajanje je raspoređeno kroz 10 sekundi, a gumb za zaustavljanje zatvara sve
+simulirane veze. Test može ostaviti zapise igrača u lokalnoj serverskoj bazi.
+
 Postavljanje i lomljenje blokova te strijele prikazuju se predviđanjem na klijentu;
 server ih potvrđuje ili vraća zadnje potvrđeno stanje. Klijent i server moraju biti
 iz iste verzije jer predviđanje koristi dodatne mrežne poruke. Modovi za alat mogu

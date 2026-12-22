@@ -44,9 +44,18 @@ var blocks = new BlockInteractionService(dbFactory, worldGen, inventory,
 var chunkRequests = new ChunkRequestService(dbFactory, worldGen, blocks, blockRegistry);
 var entities = new EntityService(dbFactory, geometry, ModLoader.LoadedAssemblies);
 Server.Commands.RegisterEntities(entities, replication.Teleport);
+Server.PlayerDisconnected += replication.SavePlayerState;
 Server.PlayerDisconnected += _ => replication.RefreshVisibility();
 Server.PlayerDisconnected += entities.ForgetObserver;
 Server.PlayerDisconnected += itemDrops.ForgetObserver;
+
+void RefreshDeadObserver(int playerId)
+{
+    var player = Server.Players.Keys.FirstOrDefault(candidate => candidate.Player?.Id == playerId);
+    if (player == null || player.Stats.Get<int>("Health").Value != 0) return;
+    entities.RefreshObserver(player);
+    itemDrops.RefreshObserver(player);
+}
 
 Server.PacketReceived += (sender, packet) =>
 {
@@ -140,28 +149,37 @@ Server.PacketReceived += (sender, packet) =>
             Console.WriteLine($"Invalid transform packet from {client.Player.Username}: coordinates must be finite and within world bounds.");
             return;
         }
-        replication.UpdateTransform(client, transform);
-        entities.RefreshObserver(client);
-        itemDrops.RefreshObserver(client);
+        bool crossedChunk =
+            Math.Floor(client.Transform.PositionX / WorldSettings.ChunkSize) != Math.Floor(transform.PositionX / WorldSettings.ChunkSize) ||
+            Math.Floor(client.Transform.PositionY / WorldSettings.ChunkSize) != Math.Floor(transform.PositionY / WorldSettings.ChunkSize) ||
+            Math.Floor(client.Transform.PositionZ / WorldSettings.ChunkSize) != Math.Floor(transform.PositionZ / WorldSettings.ChunkSize);
+        if (!replication.UpdateTransform(client, transform)) return;
+        Server.RecordMovementTick();
+        if (crossedChunk)
+        {
+            entities.RefreshObserver(client);
+            itemDrops.RefreshObserver(client);
+        }
     }
     else if (packet.Code == 3 && packet.Data.Length == sizeof(int))
     {
-        replication.Attack(client, packet.AsType<PlayerIdData>().Id);
-        entities.RefreshAll();
-        itemDrops.RefreshAll();
+        int targetId = packet.AsType<PlayerIdData>().Id;
+        replication.Attack(client, targetId);
+        RefreshDeadObserver(targetId);
     }
     else if (packet.Code == CombatProtocol.RequestCode && packet.Data.Length == 6)
     {
-        replication.Combat(client, packet.Data[0], packet.Data[1], BinaryPrimitives.ReadInt32LittleEndian(packet.Data.AsSpan(2)), inventory);
-        entities.RefreshAll();
-        itemDrops.RefreshAll();
+        int targetId = BinaryPrimitives.ReadInt32LittleEndian(packet.Data.AsSpan(2));
+        replication.Combat(client, packet.Data[0], packet.Data[1], targetId, inventory);
+        RefreshDeadObserver(targetId);
     }
     else if (packet.Code == CombatProtocol.PredictedShotCode && packet.Data.Length == 10)
     {
+        int targetId = BinaryPrimitives.ReadInt32LittleEndian(packet.Data.AsSpan(2));
         int id = BinaryPrimitives.ReadInt32LittleEndian(packet.Data.AsSpan(6));
         bool accepted = packet.Data[0] == CombatProtocol.Shoot &&
             replication.Combat(client, packet.Data[0], packet.Data[1],
-                BinaryPrimitives.ReadInt32LittleEndian(packet.Data.AsSpan(2)), inventory, id);
+                targetId, inventory, id);
         if (!accepted)
         {
             var result = new byte[5];
@@ -170,8 +188,7 @@ Server.PacketReceived += (sender, packet) =>
             catch (IOException exception) { Console.Error.WriteLine($"Shot response failed: {exception.Message}"); }
             catch (ObjectDisposedException exception) { Console.Error.WriteLine($"Shot response failed: {exception.Message}"); }
         }
-        entities.RefreshAll();
-        itemDrops.RefreshAll();
+        RefreshDeadObserver(targetId);
     }
     else if (packet.Code == 4 && packet.Data.Length == 0)
     {

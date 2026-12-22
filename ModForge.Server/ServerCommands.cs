@@ -81,8 +81,12 @@ public sealed class ServerCommands
             {
                 case "/help" when argument.Length == 0:
                     Reply(player, player == null
-                        ? "Commands: /help, /time get|set, /weather get|set, /give <player> <item> [count], /summon sheep x y z, /tp <player> x y z, /op <username>, /quit"
-                        : "Commands: /help, /time get|set, /weather get|set, /give [player] <item> [count], /summon sheep [x y z], /tp <player> x y z");
+                        ? "Commands: /help, /tps, /time get|set, /weather get|set, /give <player> <item> [count], /summon sheep x y z, /tp <player> x y z, /op <username>, /quit"
+                        : "Commands: /help, /tps, /time get|set, /weather get|set, /give [player] <item> [count], /summon sheep [x y z], /tp <player> x y z");
+                    break;
+                case "/tps" when argument.Length == 0:
+                    Reply(player, $"Server TPS: {Server.CurrentTps:F1}/{Server.Settings.TicksPerSecond} " +
+                        $"(average accepted player updates/sec; {Server.DroppedPackets} requests rate-limited).");
                     break;
                 case "/time":
                     HandleTime(argument, player);

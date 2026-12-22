@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using ModForge.Core;
 using ModForge.Core.Network;
 
@@ -10,6 +11,7 @@ namespace ModForge.Server;
 public class ServerSettings : AppData
 {
     public int Port { get; set; } = 7777;
+    public int TicksPerSecond { get; set; } = 20;
 }
 
 public static class Server
@@ -24,8 +26,15 @@ public static class Server
     public static ServerCommands Commands { get; private set; } = null!;
     public static InventoryService Inventory { get; set; } = null!;
     public static IPAddress BindAddress { get; set; } = IPAddress.Any;
+    public static double CurrentTps => Volatile.Read(ref currentTps);
+    public static long DroppedPackets => Interlocked.Read(ref droppedPackets);
 
     static TcpListener server = new (IPAddress.Any, Settings.Port);
+    private static Timer? tpsTimer;
+    private static long movementUpdates;
+    private static long droppedPackets;
+    private static double currentTps;
+    private static long lastTpsSample = Stopwatch.GetTimestamp();
 
     public static void ConfigureWorld(DirectoryInfo saveDirectory)
     {
@@ -36,13 +45,17 @@ public static class Server
 
     public static void Start()
     {
+        if (Settings.TicksPerSecond is < 1 or > 120)
+            throw new InvalidOperationException("TicksPerSecond in settings.json must be between 1 and 120.");
         server = new (BindAddress, Settings.Port);
 
         server.Start();
         WorldTime.Start();
+        lastTpsSample = Stopwatch.GetTimestamp();
+        tpsTimer = new Timer(UpdateTps, null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
         new Thread(acceptClients).Start();
 
-        Console.WriteLine("Server started");
+        Console.WriteLine($"Server started (tick limit: {Settings.TicksPerSecond} TPS)");
 
         // Server console loop
         while (true)
@@ -63,6 +76,8 @@ public static class Server
     public static void Stop()
     {
         server.Stop();
+        tpsTimer?.Dispose();
+        tpsTimer = null;
 
         lock (SyncRoot)
         {
@@ -70,6 +85,18 @@ public static class Server
             foreach (var player in Players.Keys) player.Client.Close();
             Players.Clear();
         }
+    }
+
+    public static void RecordMovementTick() => Interlocked.Increment(ref movementUpdates);
+
+    private static void UpdateTps(object? state)
+    {
+        long now = Stopwatch.GetTimestamp();
+        double elapsed = (now - lastTpsSample) / (double)Stopwatch.Frequency;
+        lastTpsSample = now;
+        long updates = Interlocked.Exchange(ref movementUpdates, 0);
+        int onlinePlayers = Players.Keys.Count(player => player.Player != null && player.Connected);
+        Volatile.Write(ref currentTps, onlinePlayers == 0 ? 0 : updates / elapsed / onlinePlayers);
     }
 
     static void acceptClients()
@@ -109,6 +136,11 @@ public static class Server
             {
                 var packet = player.Stream.HandlePacket();
                 if (packet is not NetworkPacket p) break;
+                if (player.Player != null && !player.TryAcceptPacket(p.Code, Settings.TicksPerSecond))
+                {
+                    Interlocked.Increment(ref droppedPackets);
+                    continue;
+                }
                 if (p.Code is 1 or ChunkBatchProtocol.RequestCode or ChunkBatchProtocol.AreaCode or
                     BlockInteractionProtocol.RequestCode or BlockInteractionProtocol.PredictedRequestCode or BlockInteractionProtocol.UnloadCode)
                     PacketReceived?.Invoke(player, p);
@@ -123,14 +155,22 @@ public static class Server
         finally
         {
             Console.WriteLine("Client disconnected");
-            lock (SyncRoot)
+            try
             {
-                Players.TryRemove(player, out _);
-                PlayerDisconnected?.Invoke(player);
-                if (player.Player != null)
-                    ServerCommands.Broadcast($"{player.Player.Username} left the game");
+                lock (SyncRoot)
+                {
+                    Players.TryRemove(player, out _);
+                    PlayerDisconnected?.Invoke(player);
+                    if (player.Player != null)
+                        ServerCommands.Broadcast($"{player.Player.Username} left the game");
+                }
             }
-            player.Client.Close();
+            finally
+            {
+                player.DbContext?.Dispose();
+                player.DbContext = null;
+                player.Client.Close();
+            }
         }
     }
 }

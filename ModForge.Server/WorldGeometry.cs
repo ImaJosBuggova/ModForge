@@ -32,7 +32,7 @@ public sealed class WorldGeometry(DbFactory dbFactory, WorldGen worldGen, BlockR
             if (!cache.TryGetValue(key, out var blocks))
             {
                 using var ctx = dbFactory.CreateDbContext();
-                var chunk = ctx.Chunks.Include(c => c.Blocks)
+                var chunk = ctx.Chunks.AsNoTracking().Include(c => c.Blocks)
                     .FirstOrDefault(c => c.X == key.Item1 && c.Y == key.Item2 && c.Z == key.Item3);
                 var source = chunk?.Blocks ?? worldGen.GenerateChunkBlocks(key.Item1, key.Item2, key.Item3);
                 blocks = (new HashSet<(int, int, int)>(), new HashSet<(int, int, int)>());

@@ -27,7 +27,8 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
             return;
         }
 
-        using var ctx = dbFactory.CreateDbContext();
+        var ctx = dbFactory.CreateDbContext();
+        connection.DbContext = ctx;
         var player = ctx.Players.FirstOrDefault(x => x.Username == username);
         if (player == null)
         {
@@ -54,6 +55,7 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
         };
         connection.HasTransform = true;
         ResetMovement(connection);
+        connection.LastTransformSaveTicks = Stopwatch.GetTimestamp();
         NotifyInventoryChanged(connection);
         Send(connection, new(5, connection.Transform.Serialize()));
         SendHealth(connection);
@@ -64,10 +66,10 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
         RefreshVisibility();
     }
 
-    public void UpdateTransform(NetworkPlayer connection, PlayerTransformData transform)
+    public bool UpdateTransform(NetworkPlayer connection, PlayerTransformData transform)
     {
         if (connection.Player == null || connection.Stats.Get<int>("Health").Value <= 0 ||
-            connection.AwaitingCorrection) return;
+            connection.AwaitingCorrection) return false;
         var old = Position(connection.Transform);
         var next = Position(transform);
         double elapsed = Math.Min(1, Stopwatch.GetElapsedTime(connection.LastMovementTicks).TotalSeconds);
@@ -94,7 +96,7 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
             {
                 Id = connection.CorrectionId, Transform = connection.Transform
             }.Serialize()));
-            return;
+            return false;
         }
         connection.MovementCredit -= horizontal;
         if (vertical > 0) connection.UpCredit -= vertical;
@@ -103,9 +105,13 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
         if (grounded || swimming) connection.GroundHeight = next.Y;
         connection.FallStartY = swimming ? next.Y : Math.Max(connection.FallStartY, transform.PositionY);
         connection.Transform = transform;
-        SaveTransform(connection);
+        UpdatePlayerTransform(connection);
+        if (Stopwatch.GetElapsedTime(connection.LastTransformSaveTicks) >= TimeSpan.FromSeconds(1))
+            SaveTransform(connection);
         if (grounded) Land(connection);
-        RefreshVisibility();
+        if (CrossedChunk(old, next)) RefreshVisibility();
+        else RefreshMovementVisibility(connection);
+        return true;
     }
 
     public void Land(NetworkPlayer connection)
@@ -281,6 +287,44 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
         }
     }
 
+    private static void RefreshMovementVisibility(NetworkPlayer moved)
+    {
+        var activePlayers = Server.Players.Keys.Where(player => player.Player != null && player.HasTransform &&
+            player.Stats.Get<int>("Health").Value > 0 && player.Connected).ToArray();
+
+        var movedVisible = activePlayers.Where(player => player != moved &&
+            InRange(moved.Transform, player.Transform, moved.RenderDistance)).ToDictionary(player => player.Id);
+        foreach (int oldId in moved.VisiblePlayers.Except(movedVisible.Keys).ToArray())
+        {
+            Send(moved, new(3, new PlayerIdData { Id = oldId }.Serialize()));
+            moved.VisiblePlayers.Remove(oldId);
+        }
+        foreach (var player in movedVisible.Values.Where(player => !moved.VisiblePlayers.Contains(player.Id)))
+        {
+            SendPlayerState(moved, player);
+            moved.VisiblePlayers.Add(player.Id);
+        }
+
+        foreach (var observer in activePlayers)
+        {
+            if (observer == moved) continue;
+            bool shouldSee = InRange(observer.Transform, moved.Transform, observer.RenderDistance);
+            bool currentlySees = observer.VisiblePlayers.Contains(moved.Id);
+            if (shouldSee && !currentlySees)
+            {
+                SendPlayerState(observer, moved);
+                observer.VisiblePlayers.Add(moved.Id);
+            }
+            else if (shouldSee)
+                SendPlayerState(observer, moved);
+            else if (currentlySees)
+            {
+                Send(observer, new(3, new PlayerIdData { Id = moved.Id }.Serialize()));
+                observer.VisiblePlayers.Remove(moved.Id);
+            }
+        }
+    }
+
     public void UpdateRenderDistance(NetworkPlayer observer, int distance)
     {
         observer.RenderDistance = Math.Clamp(distance, WorldSettings.MinRenderDistance, WorldSettings.MaxRenderDistance);
@@ -299,6 +343,12 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
         SaveTransform(player);
         Send(player, new(6, new MovementCorrectionData { Id = player.CorrectionId, Transform = player.Transform }.Serialize()));
         RefreshVisibility();
+    }
+
+    public void SavePlayerState(NetworkPlayer player)
+    {
+        if (player.Player != null && player.DbContext != null)
+            SaveTransform(player);
     }
 
     public bool UpdateSelectedHotbarSlot(NetworkPlayer player, byte slot)
@@ -369,9 +419,19 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
 
     private void SaveTransform(NetworkPlayer connection)
     {
-        using var ctx = dbFactory.CreateDbContext();
-        var player = ctx.Players.Find(connection.Player!.Id)
-            ?? throw new InvalidOperationException("Player no longer exists in the database.");
+        var ctx = connection.DbContext
+            ?? throw new InvalidOperationException("Player database context is not initialized.");
+        var player = connection.Player
+            ?? throw new InvalidOperationException("Player is not logged in.");
+        UpdatePlayerTransform(connection);
+        ctx.SaveChanges();
+        connection.LastTransformSaveTicks = Stopwatch.GetTimestamp();
+    }
+
+    private static void UpdatePlayerTransform(NetworkPlayer connection)
+    {
+        var player = connection.Player
+            ?? throw new InvalidOperationException("Player is not logged in.");
         var t = connection.Transform;
         player.PositionX = t.PositionX;
         player.PositionY = t.PositionY;
@@ -379,8 +439,6 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
         player.RotationX = t.RotationX;
         player.RotationY = t.RotationY;
         player.Health = connection.Stats.Get<int>("Health").Value;
-        ctx.SaveChanges();
-        connection.Player = player;
     }
 
     public void AcknowledgeCorrection(NetworkPlayer connection, int id)
@@ -392,6 +450,14 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
 
     private static Vector3 Position(PlayerTransformData transform) =>
         new(transform.PositionX, transform.PositionY, transform.PositionZ);
+
+    private static bool CrossedChunk(Vector3 from, Vector3 to)
+    {
+        int size = WorldSettings.ChunkSize;
+        return Math.Floor(from.X / size) != Math.Floor(to.X / size) ||
+            Math.Floor(from.Y / size) != Math.Floor(to.Y / size) ||
+            Math.Floor(from.Z / size) != Math.Floor(to.Z / size);
+    }
 
     private static void ResetMovement(NetworkPlayer connection)
     {

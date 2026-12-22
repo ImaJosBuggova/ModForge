@@ -1,17 +1,19 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 
 namespace ModForge.Server.Model;
 
 public class DbFactory : IDbContextFactory<GameContext>
 {
-    private readonly DbContextOptions<GameContext> _options;
+    private readonly PooledDbContextFactory<GameContext> _factory;
 
     public DbFactory(string dbPath)
     {
-        _options = new DbContextOptionsBuilder<GameContext>()
+        var options = new DbContextOptionsBuilder<GameContext>()
             .UseSqlite($"Data Source={dbPath}")
             .UseLazyLoadingProxies()
             .Options;
+        _factory = new PooledDbContextFactory<GameContext>(options, poolSize: 512);
 
         // Ensure DB/schema exists
         using var ctx = CreateDbContext();
@@ -78,6 +80,6 @@ public class DbFactory : IDbContextFactory<GameContext>
 
     public GameContext CreateDbContext()
     {
-        return new GameContext(_options);
+        return _factory.CreateDbContext();
     }
 }

@@ -46,3 +46,15 @@ dotnet build ModForge.Server/ModForge.Server.csproj
 Serverov build gradi Base serverski plugin u izlazni `Mods/Base/`. Za očekivane
 relativne putanje saveova i `settings.json`, pokreni server iz `ModForge.Server/`
 direktorija (`dotnet run`), ili prati upute u glavnom README-ju.
+
+`settings.json` podržava `TicksPerSecond` (1-120, zadano 20). To je gornja
+granica frekvencije ponavljanih paketa istog tipa po konekciji; prečesti paketi
+se odbacuju. `/tps` prikazuje prosječan broj prihvaćenih transformacija igrača u
+sekundi po online igraču u zadnjoj sekundi te broj odbačenih paketa.
+
+Server već koristi zaseban listener thread za svaku TCP konekciju. EF Core
+konteksti su poolani; svaki prijavljeni igrač zadržava svoj kontekst za praćeni
+Player entitet, dok chunk, inventar i simulacijski zadaci koriste kratkoživuće
+poolane kontekste. Pozicija igrača sprema se najviše jednom u sekundi i pri
+odspajanju. To izbjegava dugotrajno dijeljenje jednog DbContexta s pozadinskim
+workerima, što nije thread-safe.
