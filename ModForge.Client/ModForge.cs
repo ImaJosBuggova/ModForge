@@ -38,6 +38,7 @@ public class ModForge : Game, ICollection<GameObject>
     {
         Content.RootDirectory = "Content";
         GameSettings.Load();
+        ApplyClientUps(GameSettings.Current.MaxClientUps);
 
         graphicsManager = new GraphicsDeviceManager(this)
         {
@@ -45,15 +46,23 @@ public class ModForge : Game, ICollection<GameObject>
             PreferredBackBufferHeight = 1080,
             SynchronizeWithVerticalRetrace = GameSettings.Current.VSync
         };
-        IsFixedTimeStep = GameSettings.Current.VSync;
+        IsFixedTimeStep = true;
         graphicsManager.ApplyChanges();
 
+    }
+
+    public void ApplyClientUps(int updatesPerSecond)
+    {
+        if (updatesPerSecond is < 1 or > GameSettings.MaxClientUpsLimit)
+            throw new ArgumentOutOfRangeException(nameof(updatesPerSecond));
+        TargetElapsedTime = TimeSpan.FromTicks(TimeSpan.TicksPerSecond / updatesPerSecond);
+        IsFixedTimeStep = true;
     }
 
     public void ApplyVSync(bool enabled)
     {
         graphicsManager.SynchronizeWithVerticalRetrace = enabled;
-        IsFixedTimeStep = enabled;
+        IsFixedTimeStep = true;
         graphicsManager.ApplyChanges();
     }
 

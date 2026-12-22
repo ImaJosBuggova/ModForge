@@ -20,7 +20,7 @@ public class GameSettings
     public const int MaxUsernameLength = 24;
     public const int DefaultLightDistance = 3;
     public const int MaxLightDistance = 20;
-    public const int DefaultMaxClientUps = 10;
+    public const int DefaultMaxClientUps = 30;
     public const int MaxClientUpsLimit = 120;
 
     public float MouseSensitivity { get; set; } = DefaultSensitivity;

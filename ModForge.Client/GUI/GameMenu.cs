@@ -258,11 +258,13 @@ public class GameMenu : GameObject
                     else if (videoTab && new Rectangle(340, 525, 55, 36).Contains(position))
                     {
                         GameSettings.Current.MaxClientUps--;
+                        Game.ApplyClientUps(GameSettings.Current.MaxClientUps);
                         GameSettings.Save();
                     }
                     else if (videoTab && new Rectangle(510, 525, 55, 36).Contains(position))
                     {
                         GameSettings.Current.MaxClientUps++;
+                        Game.ApplyClientUps(GameSettings.Current.MaxClientUps);
                         GameSettings.Save();
                     }
                     if (controlsTab)
@@ -274,6 +276,7 @@ public class GameMenu : GameObject
                         GameSettings.Current.RenderDistance = WorldSettings.MinRenderDistance;
                         GameSettings.Current.LightDistance = GameSettings.DefaultLightDistance;
                         GameSettings.Current.MaxClientUps = GameSettings.DefaultMaxClientUps;
+                        Game.ApplyClientUps(GameSettings.Current.MaxClientUps);
                         GameSettings.Current.ShadowQuality = ShadowQualityLevel.High;
                         GameSettings.Current.TextureQuality = TextureQualityLevel.High;
                         ambientOcclusionInput.Value = true;

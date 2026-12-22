@@ -16,9 +16,9 @@ klijentskog UPS-a, server RTT pinga te mrežnog downloada i
 uploada u KiB/s. Mrežne brzine broje dovršene pakete i njihova zaglavlja, bez
 TCP/IP overheada; vrijednosti se osvježavaju otprilike jednom u sekundi.
 Ping zahtijeva podršku servera iste verzije; bez odgovora prikazuje se N/A.
-Maksimalni broj poslanih transformacija igrača u sekundi podešava se kroz
-Video postavke (`Max client UPS`, 1-120; zadano 10). Klijent ne šalje brže od
-tog limita ni od TPS-a koji server pošalje pri prijavi.
+Klijentski update rate podešava se kroz Video postavke (`Max client UPS`,
+1-120; zadano 30) i prikazuje se kao UPS u F5 debug prikazu. Klijent ne šalje
+transformacije češće od tog limita ni od TPS-a koji server pošalje pri prijavi.
 
 U Multiplayer izborniku opcija `Local stress test` pokreće broj simuliranih
 klijenata zadan u polju `Bot count` (1-200, zadano 200), samo prema loopback
