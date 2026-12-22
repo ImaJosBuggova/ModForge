@@ -68,6 +68,7 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
     private (int x, int y, int z)? lightCenter;
     private int lightRadius = -1;
     public bool HasInitialState { get; private set; }
+    public int ServerTicksPerSecond { get; private set; } = ServerTickProtocol.MaxTicksPerSecond;
 
     public override void Initialize()
     {
@@ -133,6 +134,14 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
         fluidPrediction.Update(gameTime.ElapsedGameTime.TotalSeconds);
         while (incomingPackets.TryReceive(out var packet, out var decodedChunks))
         {
+            if (packet.Code == ServerTickProtocol.Code)
+            {
+                if (ServerTickProtocol.TryRead(packet.Data, out int ticksPerSecond))
+                    ServerTicksPerSecond = ticksPerSecond;
+                else
+                    Console.Error.WriteLine("Invalid server tick-rate packet.");
+                continue;
+            }
             if (DebugOverlay.Process(packet)) continue;
             if (WorldTime.Process(packet)) continue;
             if (Weather.Process(packet)) continue;

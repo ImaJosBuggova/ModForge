@@ -11,8 +11,6 @@ public class PlayerNetworkSync(Player player) : GameObject(player)
     public new Player Parent => (Player)base.Parent;
     public GameScene Scene => (GameScene)Parent.Parent;
     
-    const float Interval = 0.1f;
-
     Vector3 _lastPosition;
     float _lastPitch;
     float _lastYaw;
@@ -38,7 +36,7 @@ public class PlayerNetworkSync(Player player) : GameObject(player)
     {
         _timer += delta;
 
-        if (_timer < Interval)
+        if (_timer < SendInterval)
             return;
 
         var rotation = Scene.Camera.Rotation;
@@ -53,6 +51,7 @@ public class PlayerNetworkSync(Player player) : GameObject(player)
 
     public void SendTransform(Vector3 position, Quaternion rotation)
     {
+        if (_timer < SendInterval) return;
         if (_sentTransform && position == _lastPosition && rotation.X == _lastPitch && rotation.Y == _lastYaw)
             return;
         if (Client.TrySend(new(2, new PlayerTransformData
@@ -67,4 +66,7 @@ public class PlayerNetworkSync(Player player) : GameObject(player)
             Reset(position, rotation);
         }
     }
+
+    private float SendInterval =>
+        1f / Math.Min(GameSettings.Current.MaxClientUps, Scene.ServerTicksPerSecond);
 }

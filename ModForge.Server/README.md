@@ -49,8 +49,10 @@ direktorija (`dotnet run`), ili prati upute u glavnom README-ju.
 
 `settings.json` podržava `TicksPerSecond` (1-120, zadano 20). To je gornja
 granica frekvencije ponavljanih paketa istog tipa po konekciji; prečesti paketi
-se odbacuju. `/tps` prikazuje prosječan broj prihvaćenih transformacija igrača u
-sekundi po online igraču u zadnjoj sekundi te broj odbačenih paketa.
+se odbacuju. Konfigurirani TPS šalje se klijentu pri prijavi kako bi i klijent
+ograničio učestalost transformacija. `/tps` prikazuje prosječan broj prihvaćenih
+transformacija igrača u sekundi po online igraču u zadnjoj sekundi te broj
+odbačenih paketa.
 
 Server već koristi zaseban listener thread za svaku TCP konekciju. EF Core
 konteksti su poolani; svaki prijavljeni igrač zadržava svoj kontekst za praćeni

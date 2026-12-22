@@ -58,6 +58,7 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
         connection.LastTransformSaveTicks = Stopwatch.GetTimestamp();
         NotifyInventoryChanged(connection);
         Send(connection, new(5, connection.Transform.Serialize()));
+        Send(connection, new(ServerTickProtocol.Code, ServerTickProtocol.Write(Server.Settings.TicksPerSecond)));
         SendHealth(connection);
         Server.WorldTime.SendTo(connection);
         foreach (var other in Server.Players.Keys.Where(x => x.Connected))

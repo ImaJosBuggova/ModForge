@@ -20,9 +20,17 @@ public class GameSettings
     public const int MaxUsernameLength = 24;
     public const int DefaultLightDistance = 3;
     public const int MaxLightDistance = 20;
+    public const int DefaultMaxClientUps = 10;
+    public const int MaxClientUpsLimit = 120;
 
     public float MouseSensitivity { get; set; } = DefaultSensitivity;
     public int RenderDistance { get; set; } = WorldSettings.MinRenderDistance;
+    private int maxClientUps = DefaultMaxClientUps;
+    public int MaxClientUps
+    {
+        get => maxClientUps;
+        set => maxClientUps = Math.Clamp(value, 1, MaxClientUpsLimit);
+    }
     private int lightDistance = DefaultLightDistance;
     public int LightDistance
     {
@@ -103,6 +111,7 @@ public class GameSettings
             Current.MouseSensitivity = float.IsFinite(Current.MouseSensitivity)
                 ? Math.Clamp(Current.MouseSensitivity, MinSensitivity, MaxSensitivity) : DefaultSensitivity;
             Current.RenderDistance = Math.Clamp(Current.RenderDistance, WorldSettings.MinRenderDistance, WorldSettings.MaxRenderDistance);
+            Current.MaxClientUps = Math.Clamp(Current.MaxClientUps, 1, MaxClientUpsLimit);
             if (!Enum.IsDefined(Current.ShadowQuality)) Current.ShadowQuality = ShadowQualityLevel.High;
             if (!Enum.IsDefined(Current.TextureQuality)) Current.TextureQuality = TextureQualityLevel.High;
             Current.Username = NormalizeUsername(Current.Username);

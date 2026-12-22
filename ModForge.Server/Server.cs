@@ -45,8 +45,9 @@ public static class Server
 
     public static void Start()
     {
-        if (Settings.TicksPerSecond is < 1 or > 120)
-            throw new InvalidOperationException("TicksPerSecond in settings.json must be between 1 and 120.");
+        if (Settings.TicksPerSecond is < ServerTickProtocol.MinTicksPerSecond or > ServerTickProtocol.MaxTicksPerSecond)
+            throw new InvalidOperationException($"TicksPerSecond in settings.json must be between " +
+                $"{ServerTickProtocol.MinTicksPerSecond} and {ServerTickProtocol.MaxTicksPerSecond}.");
         server = new (BindAddress, Settings.Port);
 
         server.Start();
