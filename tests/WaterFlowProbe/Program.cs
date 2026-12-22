@@ -19,9 +19,22 @@ if (File.Exists(database)) throw new Exception("Probe database already exists.")
 try
 {
     var factory = new DbFactory(database);
-    var registry = BlockRegistry.Create([typeof(BaseMod.Server.Water).Assembly]);
+    var registry = BlockRegistry.Create([typeof(BaseMod.Server.Water).Assembly, typeof(ProbeFluid).Assembly]);
     Check(registry.TryGetBlock("BaseMod.Client.WaterBlock", out var water) && !water.Solid &&
         !water.Opaque && water.FlowBlockTypes?.Count == 7, "water registration");
+    Check(registry.TryGet("base:iron", out var iron) && iron.BlockType == "BaseMod.Client.IronBlock" &&
+        iron.Solid && iron.Opaque, "iron block registration");
+    Check(registry.TryGetFluid("Probe.Client.SyrupFlow1", out var syrup, out int syrupLevel) &&
+        syrupLevel == 1 && syrup.FlowBlockTypes?.Count == 3, "reflected mod fluid registration");
+    var mixed = FluidFlow.Evaluate(syrup, new[]
+    {
+        new FluidNeighbor<BlockDefinition>(water, 0, 7, false),
+        new FluidNeighbor<BlockDefinition>(syrup, 1, 3, false)
+    });
+    Check(mixed is { Level: 2 } && ReferenceEquals(mixed.Value.Fluid, syrup),
+        "different fluid replaced existing flow");
+    Check(FluidFlow.Evaluate<BlockDefinition>(null,
+        [new(syrup, 0, 3, true)]) is { Level: 1 }, "falling fluid did not use shared rules");
     const string source = "BaseMod.Client.WaterBlock";
     using (var context = factory.CreateDbContext())
     {
@@ -47,6 +60,23 @@ try
     var geometry = new WorldGeometry(factory, new EmptyWorld(), registry);
     var simulation = new FluidSimulation(factory, registry, active.Contains, geometry.Invalidate,
         (_, update) => updates.Add(update));
+    using (var context = factory.CreateDbContext())
+    {
+        var syrupChunk = new Chunk { X = 40, Y = 0, Z = 0 };
+        for (byte x = 0; x < 16; x++)
+        for (byte z = 0; z < 16; z++)
+            syrupChunk.Blocks.Add(new Block { X = x, Y = 0, Z = z, Type = "Probe.Stone", Surface = true });
+        syrupChunk.Blocks.Add(new Block { X = 8, Y = 1, Z = 8, Type = syrup.BlockType, Surface = true, Opaque = false });
+        context.Chunks.Add(syrupChunk);
+        context.SaveChanges();
+    }
+    active.Add((40, 0, 0));
+    simulation.ActivateChunk(40, 0, 0);
+    for (int i = 0; i < 30; i++) simulation.Tick();
+    using (var context = factory.CreateDbContext())
+        Check(context.Blocks.Any(block => block.Type == "Probe.Client.SyrupFlow1"),
+            "reflected mod fluid did not spread");
+    active.Remove((40, 0, 0));
     simulation.ActivateChunk(0, 0, 0);
     for (int i = 0; i < 30; i++) simulation.Tick();
     using (var context = factory.CreateDbContext())
@@ -72,7 +102,7 @@ try
         Check(context.Blocks.Any(block => EF.Property<int?>(block, "ChunkId") == right &&
             block.X == 0 && block.Y == 1 && block.Z == 8 &&
             block.Type == "BaseMod.Client.WaterFlow2Block"), "cross-chunk flow did not resume");
-        Check(context.Chunks.Count() == 2, "simulation generated extra chunks");
+        Check(context.Chunks.Count() == 3, "simulation generated extra chunks");
         context.Blocks.Remove(context.Blocks.Single(block => block.Type == source));
         context.SaveChanges();
     }
@@ -344,4 +374,11 @@ finally
 sealed class EmptyWorld : WorldGen
 {
     public override List<Block> GetChunkBlocks(int x, int y, int z) => [];
+}
+
+public sealed class ProbeFluid : ModFluid
+{
+    public override string BlockType => "Probe.Client.Syrup";
+    public override IReadOnlyList<string> FlowBlockTypes { get; } =
+        ["Probe.Client.SyrupFlow1", "Probe.Client.SyrupFlow2", "Probe.Client.SyrupFlow3"];
 }

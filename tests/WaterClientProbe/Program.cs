@@ -40,6 +40,27 @@ sealed class WaterCheck(ModForge.Client.ModForge game, GameScene scene) : GameCo
         using var chunk = new Chunk(scene, data.Serialize());
         scene.Add(chunk);
         chunk.Update(time);
+        var savedFrustum = scene.ViewFrustum.Matrix;
+        using (var distantChunk = new Chunk(scene, new ChunkData
+        {
+            X = 100, Size = 16, TypeSet = [typeof(StoneBlock).FullName!],
+            Blocks = [new BlockData { X = 0, Y = 1, Z = 0 }]
+        }))
+        {
+            distantChunk.Update(time);
+            distantChunk.ApplyUpdate(new(1601, 1, 0, typeof(StoneBlock).FullName!, 20));
+            var distantMesh = typeof(Chunk).GetField("mesh", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(distantChunk)!;
+            var dirtySections = (HashSet<(int, int, int)>)typeof(ChunkMesh)
+                .GetField("dirtySections", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(distantMesh)!;
+            var projection = Matrix.CreatePerspectiveFieldOfView(0.7f, 1f, 0.1f, 100f);
+            scene.ViewFrustum.Matrix = Matrix.CreateLookAt(new Vector3(0, 5, 10), Vector3.Zero, Vector3.Up) * projection;
+            distantChunk.Draw(time);
+            if (dirtySections.Count == 0) throw new Exception("offscreen chunk rebuilt its mesh");
+            scene.ViewFrustum.Matrix = Matrix.CreateLookAt(new Vector3(1600, 5, 10), new Vector3(1600, 0, 0), Vector3.Up) * projection;
+            distantChunk.Draw(time);
+            if (dirtySections.Count != 0) throw new Exception("visible chunk did not rebuild its mesh");
+        }
+        scene.ViewFrustum.Matrix = savedFrustum;
         var water = chunk.OfType<WaterBlock>().Single();
         if (water.IsSolid || !water.IsFluid || !water.IsTransparent || water.GetChunkTexture().IsDisposed ||
             water.GetChunkTexture().Width != water.GetChunkTexture().Height)
@@ -57,6 +78,19 @@ sealed class WaterCheck(ModForge.Client.ModForge game, GameScene scene) : GameCo
         }
         if (ReferenceEquals(water.GetChunkTexture(), flowing.GetChunkTexture()))
             throw new Exception("flowing water did not use its own texture");
+        var getHeldTexture = typeof(ItemRenderer).GetMethod("GetBlockTexture", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        GameSettings.Current.TextureQuality = TextureQualityLevel.Low;
+        var heldLow = (Texture2D)getHeldTexture.Invoke(scene.ItemRenderer, [typeof(WaterBlock)])!;
+        var stoneItem = BlockItems.Create().First(item => item.BlockType == typeof(StoneBlock));
+        if (!BlockItems.Create().Any(item => item.BlockType == typeof(IronBlock) && item.Id == "base:iron"))
+            throw new Exception("iron block item was not discovered");
+        var lowIcon = scene.ItemRenderer.GetIcon(stoneItem);
+        GameSettings.Current.TextureQuality = TextureQualityLevel.High;
+        var heldHigh = (Texture2D)getHeldTexture.Invoke(scene.ItemRenderer, [typeof(WaterBlock)])!;
+        if (heldHigh.Width != heldLow.Width * 4)
+            throw new Exception("held block retained the low-quality texture after switching to high");
+        if (!lowIcon.IsDisposed || ReferenceEquals(lowIcon, scene.ItemRenderer.GetIcon(stoneItem)))
+            throw new Exception("block icon was not regenerated after changing texture quality");
         GameSettings.Current.TextureQuality = TextureQualityLevel.High;
         int highTextureSize = water.GetChunkTexture().Width;
         GameSettings.Current.TextureQuality = TextureQualityLevel.Medium;
@@ -309,6 +343,34 @@ sealed class WaterCheck(ModForge.Client.ModForge game, GameScene scene) : GameCo
             int requestId = BinaryPrimitives.ReadInt32LittleEndian(requestPacket.Data.AsSpan(BlockInteractionProtocol.RequestSize));
             Ack(requestId);
             if (Health() != 4) throw new Exception("Rejected click did not restore block health");
+            var hand = typeof(GameScene).GetField("hand", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(scene)!;
+            var swing = hand.GetType().GetField("swingRemaining", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var combat = typeof(GameScene).GetMethod("HandleCombatInput", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var slots = new InventorySlot?[InventoryProtocol.SlotCount];
+            slots[0] = new InventorySlot(CombatProtocol.Bow, 1);
+            slots[1] = new InventorySlot(CombatProtocol.Arrow, 1);
+            scene.Inventory.Process(new NetworkPacket(InventoryProtocol.StateCode,
+                InventoryProtocol.Serialize(new InventoryState(1, false, slots))));
+            swing.SetValue(hand, 0f);
+            combat.Invoke(scene, [true, false]);
+            if ((float)swing.GetValue(hand)! != 0f)
+                throw new Exception("Shooting the bow triggered the melee swing");
+            bool shot = false;
+            for (int i = 0; i < 3 && !shot; i++)
+                shot = peer.GetStream().HandlePacket()?.Code == CombatProtocol.PredictedShotCode;
+            if (!shot) throw new Exception("Bow did not send the predicted shot");
+            slots[1] = null;
+            scene.Inventory.Process(new NetworkPacket(InventoryProtocol.StateCode,
+                InventoryProtocol.Serialize(new InventoryState(1, false, slots))));
+            combat.Invoke(scene, [true, false]);
+            if ((float)swing.GetValue(hand)! != 0f)
+                throw new Exception("Bow without arrows triggered the melee swing");
+            slots[0] = new InventorySlot(CombatProtocol.Sword, 1);
+            scene.Inventory.Process(new NetworkPacket(InventoryProtocol.StateCode,
+                InventoryProtocol.Serialize(new InventoryState(1, false, slots))));
+            combat.Invoke(scene, [true, false]);
+            if ((float)swing.GetValue(hand)! <= 0f)
+                throw new Exception("Melee attack no longer triggered a swing");
             Client.Disconnect();
         }
         scene.Camera.Position = new Vector3(1, 1, 4);
@@ -364,13 +426,14 @@ sealed class WaterCheck(ModForge.Client.ModForge game, GameScene scene) : GameCo
             if (Vertices(left) != 36) throw new Exception($"{axis} initial boundary face");
             chunks.Add(next, right);
             right.Update(time);
-            if (Vertices(left) != 30 || Vertices(right) != 30)
+            int leftConnected = 30;
+            if (Vertices(left) != leftConnected || Vertices(right) != 30)
                 throw new Exception($"{axis} water seam after neighbor load");
             var worldPosition = (next.Item1 * 16 + bx, next.Item2 * 16 + by, next.Item3 * 16 + bz);
             right.ApplyUpdate(new(worldPosition.Item1, worldPosition.Item2, worldPosition.Item3, "", 0));
             if (Vertices(left) != 36) throw new Exception($"{axis} missing face after removal");
             right.ApplyUpdate(new(worldPosition.Item1, worldPosition.Item2, worldPosition.Item3, typeof(WaterFlow1Block).FullName!, 20));
-            if (Vertices(left) != 30) throw new Exception($"{axis} seam after replacement");
+            if (Vertices(left) != leftConnected) throw new Exception($"{axis} seam after replacement");
             notify.Invoke(scene, [right]);
             chunks.Remove(next);
             if (Vertices(left) != 36) throw new Exception($"{axis} missing face after unload");

@@ -22,6 +22,13 @@ public abstract class ModBlock
     public virtual BlockMiningCategory MiningCategory => BlockMiningCategory.Default;
 }
 
+public abstract class ModFluid : ModBlock
+{
+    public sealed override bool Opaque => false;
+    public sealed override bool Solid => false;
+    public abstract override IReadOnlyList<string> FlowBlockTypes { get; }
+}
+
 public abstract class ModDurableItem
 {
     public abstract string ItemId { get; }
@@ -63,12 +70,14 @@ public sealed class BlockRegistry
         ArgumentNullException.ThrowIfNull(definition);
         if (!InventoryProtocol.IsValidItem(new(definition.ItemId, 1)) ||
             !BlockInteractionProtocol.IsValidBlockType(definition.BlockType) || definition.MaxHealth <= 0 ||
-            !Enum.IsDefined(definition.MiningCategory) ||
+            !Enum.IsDefined(definition.MiningCategory) || fluids.ContainsKey(definition.BlockType) ||
             (definition.FlowBlockTypes != null &&
              (definition.Solid || definition.FlowBlockTypes.Count == 0 ||
               definition.FlowBlockTypes.Any(type => !BlockInteractionProtocol.IsValidBlockType(type)) ||
               definition.FlowBlockTypes.Append(definition.BlockType).Distinct(StringComparer.Ordinal).Count() !=
-                  definition.FlowBlockTypes.Count + 1)))
+                  definition.FlowBlockTypes.Count + 1 ||
+              definition.FlowBlockTypes.Append(definition.BlockType).Any(type =>
+                  fluids.ContainsKey(type) || blocks.ContainsKey(NormalizeLegacyBlockType(type))))))
             throw new ArgumentException("Invalid block definition.", nameof(definition));
         if (!items.TryAdd(definition.ItemId, definition))
             throw new ArgumentException("Duplicate block item ID.", nameof(definition));

@@ -22,6 +22,17 @@ public class GameSettings
     public float MouseSensitivity { get; set; } = DefaultSensitivity;
     public int RenderDistance { get; set; } = WorldSettings.MinRenderDistance;
     public bool VSync { get; set; } = true;
+    private bool ambientOcclusion = true;
+    public bool AmbientOcclusion
+    {
+        get => ambientOcclusion;
+        set
+        {
+            if (ambientOcclusion == value) return;
+            ambientOcclusion = value;
+            if (ReferenceEquals(this, Current)) AmbientOcclusionChanged?.Invoke();
+        }
+    }
     private ShadowQualityLevel shadowQuality = ShadowQualityLevel.High;
     public ShadowQualityLevel ShadowQuality
     {
@@ -53,6 +64,7 @@ public class GameSettings
 
     public static GameSettings Current { get; private set; } = new();
     public static event Action<TextureQualityLevel> TextureQualityChanged;
+    public static event Action AmbientOcclusionChanged;
     public static string LastError { get; private set; }
     private static readonly string SettingsPath = Path.Combine(SettingsDirectory(), "ModForge", "client-settings.json");
 

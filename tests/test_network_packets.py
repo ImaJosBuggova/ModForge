@@ -24,6 +24,7 @@ class NetworkPacketTests(unittest.TestCase):
             (path / "Program.cs").write_text('''using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Text;
 using ModForge.Client;
 using ModForge.Core;
 using ModForge.Core.Network;
@@ -38,6 +39,7 @@ var player = new NetworkPlayer(socket);
 var clientSocket = (TcpClient)typeof(Client).GetField("client", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
 if (!clientSocket.NoDelay || !socket.NoDelay) throw new Exception("TCP_NODELAY is not enabled");
 if (player.Stream.HandlePacket()?.Code != 0) throw new Exception("Missing login");
+long expectedSent = 3 + Encoding.UTF8.GetByteCount("Tester");
 foreach (int length in new[] { 0, 1, 1021, 1022, 65535 })
 {
     byte[] data = Enumerable.Range(0, length).Select(i => (byte)i).ToArray();
@@ -45,13 +47,25 @@ foreach (int length in new[] { 0, 1, 1021, 1022, 65535 })
     var received = player.Stream.HandlePacket() ?? throw new Exception("Missing packet");
     if (!send.Result || received.Code != 42 || !received.Data.SequenceEqual(data))
         throw new Exception($"Packet mismatch at length {length}");
+    expectedSent += 3 + length;
 }
+if (Client.TrafficBytes.sent != expectedSent) throw new Exception("Incorrect sent byte count");
+player.Stream.SendPacket(new NetworkPacket(43, new byte[1234]));
+if (!SpinWait.SpinUntil(() => Client.TrafficBytes.received == 1237, 5000))
+    throw new Exception("Incorrect received byte count");
 try
 {
-    player.Stream.SendPacket(new NetworkPacket(42, new byte[65536]));
+    Client.TrySend(new NetworkPacket(42, new byte[65536]));
     throw new Exception("Oversized packet accepted");
 }
 catch (ArgumentOutOfRangeException) { }
+if (Client.TrafficBytes.sent != expectedSent) throw new Exception("Failed send counted as traffic");
+Client.Disconnect();
+Client.Connect("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port, "Next");
+using var next = listener.AcceptTcpClient();
+if (next.GetStream().HandlePacket()?.Code != 0 ||
+    Client.TrafficBytes != (0L, 3L + Encoding.UTF8.GetByteCount("Next")))
+    throw new Exception("Traffic counters did not reset for the new connection");
 Client.Disconnect();
 Console.WriteLine("network packet probe passed");
 ''')

@@ -44,6 +44,24 @@ static class Probe
             Check(registry.TryGet(id, out var wood) && wood.BlockType == type.FullName &&
                 wood.MiningCategory == ModForge.Server.BlockMiningCategory.Wood,
                 $"{id} must be a registered wood block");
+        foreach (var (id, type) in new[] {
+            ("base:birchlog", typeof(BirchLogBlock)), ("base:sprucelog", typeof(SpruceLogBlock)),
+            ("base:birchplanks", typeof(BirchPlanksBlock)), ("base:spruceplanks", typeof(SprucePlanksBlock)) })
+            Check(registry.TryGet(id, out var wood) && wood.BlockType == type.FullName &&
+                wood.MiningCategory == ModForge.Server.BlockMiningCategory.Wood, $"{id} wood registration");
+        foreach (var (id, type) in new[] {
+            ("base:shortgrass", typeof(ShortGrassBlock)), ("base:dandelion", typeof(DandelionBlock)),
+            ("base:poppy", typeof(PoppyBlock)), ("base:cornflower", typeof(CornflowerBlock)) })
+            Check(registry.TryGet(id, out var plant) && plant.BlockType == type.FullName &&
+                !plant.Solid && !plant.Opaque && plant.Cutout, $"{id} plant registration");
+        foreach (var (recipe, input, output, count) in new (ModForge.Server.Recipe, string, string, int)[] {
+            (new BirchPlanksRecipe(), "base:birchlog", "base:birchplanks", 4),
+            (new SprucePlanksRecipe(), "base:sprucelog", "base:spruceplanks", 4),
+            (new BirchStickRecipe(), "base:birchplanks", "base:stick", 4),
+            (new SpruceStickRecipe(), "base:spruceplanks", "base:stick", 4) })
+            Check(recipe.OutputItemId == output && recipe.OutputCount == count &&
+                recipe.Ingredients.Length == 1 && recipe.Ingredients[0].ItemId == input,
+                $"Incorrect wood recipe {recipe.Id}");
         Check(new BaseMod.Client.Axe().MaxDurability == axe.MaxDurability,
             "Client and server axe durability must match");
         var generator = new BaseWorldGen();
@@ -89,7 +107,23 @@ static class Probe
                 pair.Value.Type == typeof(SandBlock).FullName)
             .GroupBy(pair => (pair.Key.Item1, pair.Key.Item3))
             .ToDictionary(group => group.Key, group => group.Max(pair => pair.Key.Item2));
-        var trunks = generated.Where(pair => pair.Value.Type == typeof(LogBlock).FullName)
+        var woodTypes = new[] { typeof(LogBlock).FullName!, typeof(BirchLogBlock).FullName!, typeof(SpruceLogBlock).FullName! };
+        var leafTypes = new[] { typeof(LeavesBlock).FullName!, typeof(BirchLeavesBlock).FullName!, typeof(SpruceLeavesBlock).FullName! };
+        Check(woodTypes.All(types.Contains) && leafTypes.All(types.Contains), "Expected all tree species");
+        Check(new[] { typeof(ShortGrassBlock).FullName!, typeof(DandelionBlock).FullName!,
+            typeof(PoppyBlock).FullName!, typeof(CornflowerBlock).FullName! }.All(types.Contains),
+            "Expected grass and all flower variants");
+        Check(generated.Any(pair => pair.Value.Type == typeof(ShortGrassBlock).FullName &&
+            pair.Key.Item2 % 16 == 0), "Plants at a vertical chunk boundary were omitted");
+        foreach (var (position, block) in generated.Where(pair =>
+            pair.Value.Type == typeof(ShortGrassBlock).FullName || pair.Value.Type == typeof(DandelionBlock).FullName ||
+            pair.Value.Type == typeof(PoppyBlock).FullName || pair.Value.Type == typeof(CornflowerBlock).FullName))
+        {
+            Check(!block.Opaque && block.Surface &&
+                generated.TryGetValue((position.Item1, position.Item2 - 1, position.Item3), out var ground) &&
+                ground.Type == typeof(GrassBlock).FullName, $"Plant at {position} must stand on grass");
+        }
+        var trunks = generated.Where(pair => woodTypes.Contains(pair.Value.Type))
             .GroupBy(pair => (x: pair.Key.Item1, z: pair.Key.Item3))
             .Where(trunk => trunk.Key.x >= -29 && trunk.Key.x <= 44 && trunk.Key.z >= -29 && trunk.Key.z <= 44)
             .ToArray();
@@ -98,6 +132,8 @@ static class Probe
         foreach (var trunk in trunks)
         {
             var (x, z) = trunk.Key;
+            string trunkType = trunk.First().Value.Type;
+            string leavesType = leafTypes[Array.IndexOf(woodTypes, trunkType)];
             var heights = trunk.Select(pair => pair.Key.Item2).Order().ToArray();
             Check(heights.Length is 4 or 5 && heights[^1] - heights[0] == heights.Length - 1,
                 $"Tree trunk at ({x}, {z}) must be contiguous");
@@ -112,8 +148,9 @@ static class Probe
                 Check(terrainHeights.TryGetValue((position.Item1, position.Item3), out int terrainHeight),
                     $"Missing terrain column at ({position.Item1}, {position.Item3})");
                 if (position.Item2 <= terrainHeight || position.Item2 <= -3) continue;
-                string expected = dx == 0 && dz == 0 && dy <= 0
-                    ? typeof(LogBlock).FullName! : typeof(LeavesBlock).FullName!;
+                if (trunkType == typeof(SpruceLogBlock).FullName && dy == 0 &&
+                    (Math.Abs(dx) > 1 || Math.Abs(dz) > 1)) continue;
+                string expected = dx == 0 && dz == 0 && dy <= 0 ? trunkType : leavesType;
                 Check(generated.TryGetValue(position, out var block) && block.Type == expected,
                     $"Missing tree block at {position}");
                 crossesX |= (int)Math.Floor(x / 16.0) != (int)Math.Floor(position.Item1 / 16.0);
@@ -129,14 +166,13 @@ static class Probe
         {
             var (x, y, z) = position;
             if (x <= -32 || x >= 47 || z <= -32 || z >= 47 || y <= -16 || y >= 15) continue;
-            if (block.Type == typeof(WaterBlock).FullName || block.Type == typeof(LeavesBlock).FullName)
+            if (!block.Opaque)
             {
                 Check(block.Surface, "Transparent blocks must be included in snapshots");
                 continue;
             }
             bool Open((int, int, int) point) =>
-                !generated.TryGetValue(point, out var neighbor) || neighbor.Type == typeof(WaterBlock).FullName ||
-                neighbor.Type == typeof(LeavesBlock).FullName;
+                !generated.TryGetValue(point, out var neighbor) || !neighbor.Opaque;
             bool exposed = Open((x, y + 1, z)) || Open((x - 1, y, z)) ||
                 Open((x + 1, y, z)) || Open((x, y, z - 1)) || Open((x, y, z + 1));
             Check(block.Surface == exposed, $"Incorrect exposure at {position}");
@@ -170,14 +206,6 @@ static class Probe
             };
             using var game = new ModForge.Client.ModForge();
             var chunk = new ModForge.Client.World.Chunk(new GameObject(game), wire.Serialize());
-            var queue = (System.Collections.Concurrent.ConcurrentQueue<Block>)typeof(ModForge.Client.World.Chunk)
-                .GetField("blockLoadQueue", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(chunk)!;
-            var loaded = queue.ToArray();
-            Check(loaded.Length == 5 && loaded[0] is GrassBlock && loaded[1] is ExternalBlock &&
-                loaded[2] is StoneBlock && loaded[3] is StoneBlock && loaded[4] is DerivedBasicBlock,
-                "Chunk block deserialization");
-            Check(loaded[0].Position.X == -1 && loaded[3].Position.X == -4, "Chunk world coordinates");
-
             var scene = new ProbeScene(game, chunk);
             game.Scene = scene;
             game.Run();
@@ -250,10 +278,29 @@ public sealed class ProbeScene(ModForge.Client.ModForge game, ModForge.Client.Wo
             var grass = probeChunk.OfType<GrassBlock>().Single();
             var external = probeChunk.OfType<ExternalBlock>().Single();
             var derived = probeChunk.OfType<DerivedBasicBlock>().Single();
+            var stones = probeChunk.OfType<StoneBlock>().OrderBy(block => block.Position.X).ToArray();
+            if (stones.Length != 2 || grass.Position.X != -1 || stones[0].Position.X != -4)
+                throw new Exception("Chunk block deserialization or world coordinates");
             if (Game.Components.Contains(grass) || !Game.Components.Contains(external) || !Game.Components.Contains(derived))
                 throw new Exception("Chunk batching changed custom block behavior");
             if (!probeChunk.Octree.Raycast(new Ray(new Vector3(-1, 0, 3), Vector3.Forward), 5, out var selected, out _) || selected != grass)
                 throw new Exception("Batched blocks must remain selectable");
+            using var plantChunk = new ModForge.Client.World.Chunk(this, new ChunkData
+            {
+                Size = 16, TypeSet = [typeof(PoppyBlock).FullName!],
+                Blocks = [new BlockData { X = 1, Y = 1, Z = 1 }]
+            });
+            plantChunk.Update(gameTime);
+            var plant = plantChunk.OfType<PoppyBlock>().Single();
+            if (plant.IsSolid || !plant.IsCutout || !plant.IsTransparent)
+                throw new Exception("Plant collision or cutout properties are incorrect");
+            var mesh = typeof(ModForge.Client.World.Chunk).GetField("mesh", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(plantChunk)!;
+            var batches = (Dictionary<(int, int, int), List<(Texture2D texture, VertexBuffer buffer, int count, bool transparent)>>)
+                typeof(ModForge.Client.World.ChunkMesh).GetField("batches", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .GetValue(mesh)!;
+            if (batches.Values.SelectMany(batch => batch).Single().count != 24)
+                throw new Exception("Plant must use two double-sided crossed quads");
         }
         if (frames >= 3) Game.Exit();
     }

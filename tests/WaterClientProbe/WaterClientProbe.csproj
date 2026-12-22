@@ -11,5 +11,8 @@
     <Content Include="../../BaseMod/Client/Assets/Textures/Blocks/water_still.png" Link="Assets/Textures/Blocks/water_still.png" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../BaseMod/Client/Assets/Textures/Blocks/water_flow.png" Link="Assets/Textures/Blocks/water_flow.png" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../BaseMod/Client/Assets/Textures/Blocks/oak_leaves.png" Link="Assets/Textures/Blocks/oak_leaves.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../BaseMod/Client/Assets/Textures/Blocks/stone.png" Link="Assets/Textures/Blocks/stone.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../BaseMod/Client/Assets/Textures/Blocks/stone_n.png" Link="Assets/Textures/Blocks/stone_n.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../BaseMod/Client/Assets/Textures/Blocks/stone_s.png" Link="Assets/Textures/Blocks/stone_s.png" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

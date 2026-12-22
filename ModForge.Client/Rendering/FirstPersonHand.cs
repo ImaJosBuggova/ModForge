@@ -27,10 +27,7 @@ public sealed class FirstPersonHand(GameScene scene) : DrawableGameComponent(sce
 
         float aspect = GraphicsDevice.Viewport.AspectRatio;
         float swing = MathF.Sin(MathHelper.Pi * (1 - swingRemaining / SwingDuration));
-        // The hand or item tips forward and down during a swing.
-        var pose = Matrix.CreateRotationX(-0.45f - swing * 1.2f) *
-            Matrix.CreateRotationZ(-0.25f) *
-            Matrix.CreateTranslation(0.36f * aspect, -0.55f - swing * 0.1f, -1.3f + swing * -0.1f);
+        var pose = HeldPose(aspect, swing, item != null);
         var projection = Matrix.CreatePerspectiveFieldOfView(MathHelper.ToRadians(45), aspect, 0.1f, 10f);
         var depth = GraphicsDevice.DepthStencilState;
         var rasterizer = GraphicsDevice.RasterizerState;
@@ -53,6 +50,11 @@ public sealed class FirstPersonHand(GameScene scene) : DrawableGameComponent(sce
             GraphicsDevice.BlendState = blend;
         }
     }
+
+    private static Matrix HeldPose(float aspect, float swing, bool hasItem) =>
+        Matrix.CreateRotationX(-0.45f - swing * 1.2f) *
+        Matrix.CreateRotationZ(-0.25f) *
+        Matrix.CreateTranslation(0.36f * aspect, (hasItem ? -0.75f : -0.55f) - swing * 0.1f, -1.3f - swing * 0.1f);
 
     private void DrawEmptyHand(Matrix pose, Matrix projection)
     {

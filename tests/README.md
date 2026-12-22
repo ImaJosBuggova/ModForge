@@ -25,10 +25,10 @@ dotnet run --project tests/ShovelProbe/ShovelProbe.csproj
 pri rudarenju i borbi. `ItemIconProbe/` provjerava 3D ikone lopate, mača i sjekire
 (zahtijeva grafički prikaz).
 
-`test_inventory.py` provjerava serverovu opremu, ograničenja stackova i spremanje;
-`test_crafting.py` provjerava mod recepte, vrijeme izrade i atomske promjene
-inventara; `InventoryUIProbe/` provjerava tabove, crafting, otvaranje, klik,
-povlačenje i read-only inventar:
+`test_inventory.py` provjerava serverovu opremu, ograničenja stackova, spremanje
+i potvrde predviđenih poteza; `test_crafting.py` provjerava mod recepte, vrijeme
+izrade i atomske promjene inventara. `InventoryUIProbe/` provjerava tabove,
+crafting, klik i povlačenje, predviđanje i usklađivanje poteza te read-only inventar:
 
 ```bash
 SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy dotnet run --project tests/InventoryUIProbe/InventoryUIProbe.csproj -p:BuildBaseMods=false -p:BuildLocalServer=false
@@ -68,8 +68,8 @@ dotnet run --project tests/BlockPlacementProbe/BlockPlacementProbe.csproj -p:Bui
 
 `WaterFlowProbe/` provjerava širenje i povlačenje vode, granice učitanih chunkova,
 ponovno pokretanje, mrežnu interakciju i opterećenje gustog jezera.
-`WaterClientProbe/` provjerava mesh,
-teksturu, sudare i fiziku vode (zahtijeva grafički prikaz):
+`WaterClientProbe/` provjerava glatke površine i spojeve tekućina preko
+chunkova, predviđanje, teksturu, sudare i fiziku vode (zahtijeva grafički prikaz):
 
 ```bash
 dotnet run --project tests/WaterFlowProbe/WaterFlowProbe.csproj
@@ -77,5 +77,19 @@ dotnet run --project tests/WaterClientProbe/WaterClientProbe.csproj -p:BuildLoca
 ```
 
 `test_network_packets.py` provjerava TCP postavke i format malih i velikih
-paketa, a `test_block_interactions.py` uključuje lokalnu provjeru odziva
+paketa te klijentske brojače prometa. `InventoryUIProbe/` također provjerava
+F5 debug prikaz preko depth buffera, chunk koordinate i ping te izračun FPS/UPS.
+`ChunkStreamingProbe/` i `test_chunk_streaming.py` provjeravaju grupiranje i
+dijeljenje praznih chunkova, promjenu svijeta prije slanja, otkazivanje zahtjeva
+te početno učitavanje prije ostatka područja.
+`test_block_interactions.py` uključuje lokalnu provjeru odziva
 postavljanja bloka preko stvarne TCP veze.
+
+`NormalMapProbe/` provjerava učitavanje i kvalitetu normal i specular mapa Base
+blokova, smjer reljefa te odsjaj i sjene kroz terrain shader (zahtijeva grafički
+prikaz, najprije izgradi klijent):
+
+```bash
+dotnet build ModForge.Client/ModForge.Client.csproj
+dotnet run --project tests/NormalMapProbe/NormalMapProbe.csproj
+```

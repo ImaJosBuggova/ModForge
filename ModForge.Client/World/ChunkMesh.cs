@@ -5,6 +5,7 @@ using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using ModForge.Client.Blocks;
 using ModForge.Client.Scenes;
+using ModForge.Core;
 
 namespace ModForge.Client.World;
 
@@ -39,8 +40,10 @@ public sealed class ChunkMesh : IDisposable
         ((1,0,0), (0,0,1)), ((1,0,0), (0,0,1))
     ];
     private static readonly int[] FaceVertexOffsets = [0, 4, 16, 20, 8, 12];
+    private static readonly int[] PlantIndices = [0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0];
+    private static readonly Vector2[] PlantUv = [new(0, 1), new(1, 1), new(1, 0), new(0, 0)];
     private const float AmbientOcclusionStep = 0.15f;
-    private const int SectionSize = 4;
+    private const int SectionSize = 8;
     private readonly Chunk chunk;
     private readonly Dictionary<(int, int, int), List<Block>> sections = new();
     private readonly Dictionary<(int, int, int), Block> occupied = new();
@@ -130,27 +133,55 @@ public sealed class ChunkMesh : IDisposable
         var scene = chunk.Parent as GameScene;
         var vertices = new Dictionary<(Texture2D texture, bool transparent), List<VertexPositionColorTexture>>();
         Span<Color> faceColors = stackalloc Color[4];
+        Span<float> fluidCorners = stackalloc float[4];
         foreach (var block in blocks)
         {
             var texturedBlock = (IChunkBatchedBlock)block;
             var position = block.Position;
             var tint = block.ChunkTint;
-            bool fluidAbove = block.IsFluid && GetBlock(((int)position.X, (int)position.Y + 1, (int)position.Z), scene)?.IsFluid == true;
+            if (block is ICrossedPlantBlock)
+            {
+                var texture = texturedBlock.GetChunkTexture();
+                cutoutTextures.Add(texture);
+                var key = (texture, false);
+                if (!vertices.TryGetValue(key, out var plantBatch)) vertices[key] = plantBatch = new();
+                void Quad(Vector3 a, Vector3 b, Vector3 c, Vector3 d)
+                {
+                    Span<Vector3> corners = stackalloc Vector3[] { a, b, c, d };
+                    foreach (int i in PlantIndices)
+                        plantBatch.Add(new VertexPositionColorTexture(position + corners[i], tint, PlantUv[i]));
+                }
+                Quad(new(-0.5f, -0.5f, -0.5f), new(0.5f, -0.5f, 0.5f),
+                    new(0.5f, 0.5f, 0.5f), new(-0.5f, 0.5f, -0.5f));
+                Quad(new(-0.5f, -0.5f, 0.5f), new(0.5f, -0.5f, -0.5f),
+                    new(0.5f, 0.5f, -0.5f), new(-0.5f, 0.5f, 0.5f));
+                continue;
+            }
+            bool fluidAbove = block.IsFluid && SameFluid(block,
+                GetBlock(((int)position.X, (int)position.Y + 1, (int)position.Z), scene));
+            if (block.IsFluid)
+                for (int corner = 0; corner < 4; corner++)
+                    fluidCorners[corner] = fluidAbove ? 1f : FluidCornerHeight(block, (int)position.X, (int)position.Y, (int)position.Z,
+                        (corner & 1) == 0 ? -1 : 1, (corner & 2) == 0 ? -1 : 1, scene);
+            (float x, float z) direction = (0, 0);
+            if (block is IFluidBlock fluid && fluid.FlowLevel > 0)
+            {
+                int? Level(int dx, int dz)
+                {
+                    var other = GetBlock(((int)position.X + dx, (int)position.Y, (int)position.Z + dz), scene);
+                    return SameFluid(block, other) && other is IFluidBlock adjacentFluid ? adjacentFluid.FlowLevel : null;
+                }
+                direction = FluidFlow.Direction(fluid.FlowLevel, Level(-1, 0), Level(1, 0), Level(0, -1), Level(0, 1));
+            }
             for (int face = 0; face < Neighbors.Length; face++)
             {
                 var neighbor = Neighbors[face];
                 var neighborPosition = ((int)position.X + neighbor.x, (int)position.Y + neighbor.y, (int)position.Z + neighbor.z);
                 var adjacent = GetBlock(neighborPosition, scene);
-                bool fluidStep = false;
                 if (adjacent != null)
                 {
                     if (!adjacent.IsTransparent && !(block.IsFluid && face == 4 && !fluidAbove)) continue;
-                    if (block.IsFluid && adjacent.IsFluid)
-                    {
-                        fluidStep = face < 4 && fluidAbove &&
-                            GetBlock((neighborPosition.Item1, neighborPosition.Item2 + 1, neighborPosition.Item3), scene)?.IsFluid != true;
-                        if (!fluidStep) continue;
-                    }
+                    if (block.IsFluid && SameFluid(block, adjacent)) continue;
                 }
                 var texture = texturedBlock.GetChunkTexture(face);
                 if (block.IsCutout) cutoutTextures.Add(texture);
@@ -160,7 +191,7 @@ public sealed class ChunkMesh : IDisposable
                 if (!vertices.TryGetValue(key, out var batch)) vertices[key] = batch = new();
                 for (int corner = 0; corner < 4; corner++)
                 {
-                    float occlusion = block.IsSolid && !block.IsFluid &&
+                    float occlusion = GameSettings.Current.AmbientOcclusion && block.IsSolid && !block.IsFluid &&
                         (!block.IsTransparent || block.IsCutout)
                         ? FaceOcclusion(position, face, Cube[FaceVertexOffsets[face] + corner].Position, scene)
                         : 1f;
@@ -172,10 +203,13 @@ public sealed class ChunkMesh : IDisposable
                     var vertex = Cube[cubeIndex];
                     if (block.IsFluid)
                     {
-                        if (fluidStep && vertex.Position.Y < 0f)
-                            vertex.Position.Y = 0.375f;
-                        else if (!fluidAbove && vertex.Position.Y > 0f)
-                            vertex.Position.Y = 0.375f;
+                        if (vertex.Position.Y > 0f)
+                        {
+                            int corner = (vertex.Position.X > 0f ? 1 : 0) | (vertex.Position.Z > 0f ? 2 : 0);
+                            vertex.Position.Y = fluidCorners[corner] - 0.5f;
+                        }
+                        if (face == 4 && (direction.x != 0f || direction.z != 0f))
+                            vertex.TextureCoordinate = FluidTextureCoordinate(vertex.TextureCoordinate, direction);
                     }
                     batch.Add(new VertexPositionColorTexture(vertex.Position + position,
                         faceColors[cubeIndex - FaceVertexOffsets[face]], vertex.TextureCoordinate));
@@ -193,8 +227,52 @@ public sealed class ChunkMesh : IDisposable
         if (sectionBatches.Count > 0) batches.Add(section, sectionBatches);
     }
 
-    private Block GetBlock((int x, int y, int z) position, GameScene scene) =>
-        occupied.GetValueOrDefault(position) ?? scene?.GetChunkBlock(position);
+    private static bool SameFluid(Block block, Block other) =>
+        other?.IsFluid == true &&
+        (block is IFluidBlock fluid && other is IFluidBlock otherFluid
+            ? fluid.FluidId == otherFluid.FluidId
+            : block is not IFluidBlock && other is not IFluidBlock);
+
+    private static float FluidHeight(Block block, bool covered) => covered ? 1f :
+        block is IFluidBlock fluid ? FluidFlow.SurfaceHeight(fluid.FlowLevel, fluid.MaxFlowLevel) : 0.875f;
+
+    private float FluidCornerHeight(Block fluid, int x, int y, int z, int dx, int dz, GameScene scene)
+    {
+        float height = 0f;
+        int count = 0;
+        int minX = x + Math.Min(dx, 0);
+        int minZ = z + Math.Min(dz, 0);
+        for (int ix = 0; ix <= 1; ix++)
+        for (int iz = 0; iz <= 1; iz++)
+        {
+            var position = (minX + ix, y, minZ + iz);
+            var neighbor = GetBlock(position, scene);
+            if (!SameFluid(fluid, neighbor)) continue;
+            if (SameFluid(fluid, GetBlock((position.Item1, y + 1, position.Item3), scene))) return 1f;
+            height += FluidHeight(neighbor, false);
+            count++;
+        }
+        return count == 0 ? FluidHeight(fluid, false) : height / count;
+    }
+
+    private static Vector2 FluidTextureCoordinate(Vector2 coordinate, (float x, float z) direction)
+    {
+        float u = coordinate.X - 0.5f;
+        float v = coordinate.Y - 0.5f;
+        return new Vector2(u * direction.z - v * direction.x + 0.5f,
+            u * direction.x + v * direction.z + 0.5f);
+    }
+
+    private Block GetBlock((int x, int y, int z) position, GameScene scene)
+    {
+        if (occupied.TryGetValue(position, out var block)) return block;
+        var bounds = chunk.Octree.Bounds;
+        if (position.x >= bounds.Min.X && position.x < bounds.Max.X &&
+            position.y >= bounds.Min.Y && position.y < bounds.Max.Y &&
+            position.z >= bounds.Min.Z && position.z < bounds.Max.Z)
+            return chunk.GetBlock(position);
+        return scene?.GetChunkBlock(position);
+    }
 
     private float FaceOcclusion(Vector3 blockPosition, int face, Vector3 corner, GameScene scene)
     {
@@ -254,12 +332,13 @@ public sealed class ChunkMesh : IDisposable
 
     public void Draw(GameTime gameTime, bool transparent)
     {
-        FlushChanges();
-        if (batches.Count == 0 || chunk.Game.Scene is not GameScene scene) return;
+        if (chunk.Game.Scene is not GameScene scene) return;
         var bounds = chunk.Octree.Bounds;
         bounds.Min -= new Vector3(0.5f);
         bounds.Max += new Vector3(0.5f);
         if (scene.ViewFrustum.Contains(bounds) == ContainmentType.Disjoint) return;
+        FlushChanges();
+        if (batches.Count == 0) return;
         foreach (var (texture, animated) in animatedTextures)
             animated.UpdateChunkTexture(texture, gameTime);
         var effect = scene.ChunkEffect;
@@ -286,11 +365,13 @@ public sealed class ChunkMesh : IDisposable
                 device.BlendState = transparent ? BlendState.AlphaBlend : BlendState.Opaque;
                 device.DepthStencilState = transparent ? DepthStencilState.DepthRead : DepthStencilState.Default;
                 Effect active;
-                if (!transparent && scene.SunShadows?.Active == true)
+                if (!transparent && scene.SunShadows is { ColorEffectAvailable: true } shadows)
                 {
-                    active = scene.SunShadows.ColorEffect();
+                    active = shadows.ColorEffect();
                     active.Parameters["BlockTexture"].SetValue(texture);
                     active.Parameters["Cutout"].SetValue(cutoutTextures.Contains(texture) ? 1f : 0f);
+                    Rendering.NormalMaps.Bind(active, texture);
+                    Rendering.SpecularMaps.Bind(active, texture);
                 }
                 else if (cutoutTextures.Contains(texture))
                 {

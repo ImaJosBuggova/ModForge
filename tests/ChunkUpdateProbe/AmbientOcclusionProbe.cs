@@ -2,6 +2,7 @@ using System.Collections;
 using System.Reflection;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
+using ModForge.Client;
 using ModForge.Client.Scenes;
 using ModForge.Client.World;
 using ModForge.Core.Network;
@@ -58,9 +59,10 @@ static class AmbientOcclusionProbe
             var mesh = (ChunkMesh)typeof(Chunk).GetField("mesh", PrivateInstance)!.GetValue(chunk)!;
             typeof(ChunkMesh).GetMethod("FlushChanges", PrivateInstance)!.Invoke(mesh, null);
             var batches = (IDictionary)typeof(ChunkMesh).GetField("batches", PrivateInstance)!.GetValue(mesh)!;
-            var section = ((x - (int)chunk.Octree.Bounds.Min.X) / 4,
-                (y - (int)chunk.Octree.Bounds.Min.Y) / 4,
-                (z - (int)chunk.Octree.Bounds.Min.Z) / 4);
+            int sectionSize = (int)typeof(ChunkMesh).GetField("SectionSize", BindingFlags.Static | BindingFlags.NonPublic)!.GetRawConstantValue()!;
+            var section = ((x - (int)chunk.Octree.Bounds.Min.X) / sectionSize,
+                (y - (int)chunk.Octree.Bounds.Min.Y) / sectionSize,
+                (z - (int)chunk.Octree.Bounds.Min.Z) / sectionSize);
             var entries = (IEnumerable)batches[section]!;
             var device = game.GraphicsDevice;
             device.SetRenderTarget(target);
@@ -101,6 +103,15 @@ static class AmbientOcclusionProbe
             var update = new BlockInteractionUpdate(8, 5, 8, typeof(BatchedProbeBlock).FullName!, 20);
             chunk.ApplyUpdate(update);
             var shaded = RenderFace(chunk, 7, 5, 7);
+            GameSettings.Current.AmbientOcclusion = false;
+            typeof(Chunk).GetMethod("RefreshTextureQuality", PrivateInstance)!.Invoke(chunk, null);
+            var disabled = RenderFace(chunk, 7, 5, 7);
+            if (!original.SequenceEqual(disabled))
+                throw new Exception("Disabling ambient occlusion did not remove shading");
+            GameSettings.Current.AmbientOcclusion = true;
+            typeof(Chunk).GetMethod("RefreshTextureQuality", PrivateInstance)!.Invoke(chunk, null);
+            if (!shaded.SequenceEqual(RenderFace(chunk, 7, 5, 7)))
+                throw new Exception("Re-enabling ambient occlusion did not restore shading");
             chunk.ApplyUpdate(update with { Type = "", Health = 0 });
             var restored = RenderFace(chunk, 7, 5, 7);
             CheckShadedAndRestored(original, shaded, restored, "cross-section update");

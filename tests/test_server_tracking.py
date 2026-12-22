@@ -122,6 +122,13 @@ class ServerFixture(unittest.TestCase):
 
 
 class ServerTrackingTests(ServerFixture):
+    def test_ping_echo(self):
+        alice, _, _ = self.connect("Alice")
+        payload = struct.pack("<q", 12345678901234)
+        send_packet(alice, 30, b"bad")
+        send_packet(alice, 30, payload)
+        self.assertEqual(receive(alice, 30), payload)
+
     def test_chunk_request_range_limits(self):
         alice, _, _ = self.connect("Alice")
         for coordinates in ((2, 1, 0), (20, 20, -20), (-20, -20, 20),
@@ -402,6 +409,21 @@ data.NormalizedTime = double.NaN;
 tracker.Process(new NetworkPacket(WorldTimeData.PacketCode, data.Serialize()));
 tracker.Update(-1);
 Check(Math.Abs(tracker.NormalizedTime - 0.01) < 1e-10);
+data.NormalizedTime = 0.011;
+tracker.Process(new NetworkPacket(WorldTimeData.PacketCode, data.Serialize()));
+Check(Math.Abs(tracker.NormalizedTime - 0.01) < 1e-10);
+tracker.Update(1);
+Check(Math.Abs(tracker.NormalizedTime - 0.0205) < 1e-10);
+data.NormalizedTime = 0.5;
+tracker.Process(new NetworkPacket(WorldTimeData.PacketCode, data.Serialize()));
+Check(Math.Abs(tracker.NormalizedTime - 0.5) < 1e-10);
+data.NormalizedTime = 0.999;
+tracker.Process(new NetworkPacket(WorldTimeData.PacketCode, data.Serialize()));
+data.NormalizedTime = 0.001;
+tracker.Process(new NetworkPacket(WorldTimeData.PacketCode, data.Serialize()));
+Check(Math.Abs(tracker.NormalizedTime - 0.999) < 1e-10);
+tracker.Update(0.5);
+Check(Math.Abs(tracker.NormalizedTime - 0.0045) < 1e-10);
 data.NormalizedTime = 0.5;
 data.DayLengthSeconds = double.Epsilon;
 tracker.Process(new NetworkPacket(WorldTimeData.PacketCode, data.Serialize()));

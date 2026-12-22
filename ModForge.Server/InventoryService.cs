@@ -235,11 +235,26 @@ public sealed class InventoryService(DbFactory dbFactory, WorldGeometry geometry
 
     public bool HandlePacket(NetworkPlayer player, NetworkPacket packet)
     {
-        if (packet.Code != InventoryProtocol.OperationCode && packet.Code != InventoryProtocol.InspectCode) return false;
+        if (packet.Code != InventoryProtocol.OperationCode && packet.Code != InventoryProtocol.InspectCode &&
+            packet.Code != InventoryProtocol.PredictedOperationCode) return false;
         lock (Server.SyncRoot)
         {
-            if (player.Player == null || !player.Connected || !player.HasTransform || player.AwaitingCorrection ||
-                player.Stats.Get<int>("Health").Value <= 0) return true;
+            if (player.Player == null || !player.Connected) return true;
+            bool canInteract = player.HasTransform && !player.AwaitingCorrection &&
+                player.Stats.Get<int>("Health").Value > 0;
+            if (packet.Code == InventoryProtocol.PredictedOperationCode)
+            {
+                if (!InventoryProtocol.TryReadPredictedSwap(packet.Data, out int requestId, out byte source,
+                    out byte destination, out var expected) || expected!.PlayerId != player.Player.Id)
+                {
+                    Console.WriteLine("Invalid predicted inventory operation.");
+                    return true;
+                }
+                if (canInteract) SwapSlots(player.Player.Id, source, destination, expected);
+                Send(player, Load(player.Player.Id, false), requestId);
+                return true;
+            }
+            if (!canInteract) return true;
             if (packet.Code == InventoryProtocol.OperationCode)
             {
                 if (packet.Data.Length != 3 || packet.Data[0] != InventoryProtocol.Swap ||
@@ -290,7 +305,7 @@ public sealed class InventoryService(DbFactory dbFactory, WorldGeometry geometry
         return new InventoryState(playerId, readOnly, slots);
     }
 
-    private void SwapSlots(int playerId, int source, int destination)
+    private void SwapSlots(int playerId, int source, int destination, InventoryState? expected = null)
     {
         using var context = dbFactory.CreateDbContext();
         var connection = context.Database.GetDbConnection();
@@ -298,7 +313,9 @@ public sealed class InventoryService(DbFactory dbFactory, WorldGeometry geometry
         using var transaction = connection.BeginTransaction();
         EnsureInitialized(connection, transaction, playerId);
         var slots = ReadSlots(connection, transaction, playerId);
-        if (source != destination && FitsSlot(destination, slots[source]) && FitsSlot(source, slots[destination]))
+        if (source != destination && (expected == null ||
+            (slots[source] == expected.Slots[source] && slots[destination] == expected.Slots[destination])) &&
+            FitsSlot(destination, slots[source]) && FitsSlot(source, slots[destination]))
         {
             using var delete = Command(connection, transaction,
                 "DELETE FROM InventorySlots WHERE PlayerId = @player AND Slot IN (@source, @destination)");
@@ -400,9 +417,14 @@ public sealed class InventoryService(DbFactory dbFactory, WorldGeometry geometry
         command.Parameters.Add(parameter);
     }
 
-    private void Send(NetworkPlayer player, InventoryState state)
+    private void Send(NetworkPlayer player, InventoryState state, int? requestId = null)
     {
-        try { player.Stream.SendPacket(new NetworkPacket(InventoryProtocol.StateCode, InventoryProtocol.Serialize(state))); }
+        try
+        {
+            player.Stream.SendPacket(requestId is int id
+                ? new NetworkPacket(InventoryProtocol.PredictedOperationCode, InventoryProtocol.PredictedResult(id, state))
+                : new NetworkPacket(InventoryProtocol.StateCode, InventoryProtocol.Serialize(state)));
+        }
         catch (IOException) { }
         catch (ObjectDisposedException) { }
         if (!state.ReadOnly) InventoryChanged?.Invoke(player);

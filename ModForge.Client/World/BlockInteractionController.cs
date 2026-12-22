@@ -66,6 +66,7 @@ public static class BlockInteractionController
         private long lastMineTicks;
         public int NextId() => nextId = nextId == int.MaxValue ? 1 : nextId + 1;
         public bool CanMine() => lastMineTicks == 0 || Stopwatch.GetElapsedTime(lastMineTicks).TotalSeconds >= 0.2;
+        internal bool HasPending((int x, int y, int z) key) => states.ContainsKey(key);
         public void MineSent() => lastMineTicks = Stopwatch.GetTimestamp();
 
         public void Predict(int id, (int x, int y, int z) key, bool mine, string type, int damage)
@@ -84,6 +85,7 @@ public static class BlockInteractionController
 
         public void ApplyServer(BlockInteractionUpdate update)
         {
+            scene.ConfirmFluidUpdate(update);
             var key = (update.X, update.Y, update.Z);
             if (states.TryGetValue(key, out var state))
             {
@@ -112,7 +114,11 @@ public static class BlockInteractionController
                 }
                 for (int i = 1; i < updates.Length; i++) ApplyServer(updates[i]);
                 state.Pending.RemoveAll(p => p.Id == id);
-                if (update != null) state.Confirmed = update;
+                if (update != null)
+                {
+                    scene.ConfirmFluidUpdate(update);
+                    state.Confirmed = update;
+                }
                 Render(key, state);
                 if (state.Pending.Count == 0) states.Remove(key);
                 return true;

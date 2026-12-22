@@ -19,6 +19,7 @@ public abstract class Item
     public virtual Type BlockType => null;
     // Parts of the held 3D model; the origin is at the grip and the model points up the Y axis.
     public virtual IReadOnlyList<ItemPart> Model => [new(new(0.3f, 0.3f, 0.06f), new(0, 0.15f, 0), Color, 0)];
+    public virtual Matrix HeldRotation => Matrix.Identity;
 }
 
 public readonly record struct ItemPart(Vector3 Scale, Vector3 Offset, Color Color, float RotationZ = 0f);

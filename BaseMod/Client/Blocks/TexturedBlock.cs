@@ -5,6 +5,7 @@ using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using ModForge.Client;
 using ModForge.Client.Blocks;
+using ModForge.Client.Rendering;
 
 namespace BaseMod.Client;
 
@@ -98,6 +99,7 @@ public abstract class TexturedBlock<TBlock>(GameObject parent) : Block(parent), 
                         }
                         texture.SetData(pixels);
                     }
+                    if (!animations.ContainsKey(texture)) LoadMaterialMaps(texture, path, quality);
                 }
                 catch (Exception exception)
                 {
@@ -114,6 +116,26 @@ public abstract class TexturedBlock<TBlock>(GameObject parent) : Block(parent), 
         }
 
         return texture;
+    }
+
+    private static void LoadMaterialMaps(Texture2D texture, string texturePath, TextureQualityLevel quality)
+    {
+        int divisor = quality switch
+        {
+            TextureQualityLevel.High => 1,
+            TextureQualityLevel.Medium => 2,
+            _ => 4
+        };
+        try { NormalMaps.Load(texture, texturePath, divisor); }
+        catch (Exception exception)
+        {
+            Console.WriteLine($"Failed to load Base normal map for {texturePath}: {exception.Message}");
+        }
+        try { SpecularMaps.Load(texture, texturePath, divisor); }
+        catch (Exception exception)
+        {
+            Console.WriteLine($"Failed to load Base specular map for {texturePath}: {exception.Message}");
+        }
     }
 
     public override void Draw(GameTime gameTime)

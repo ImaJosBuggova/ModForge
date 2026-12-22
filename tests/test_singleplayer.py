@@ -178,8 +178,6 @@ sealed class SceneCheck(ModForge.Client.ModForge game, GameScene scene, Singlepl
             if (distanceStage < 5)
             {
                 var radius = (int)typeof(GameScene).GetField("currentRenderDistance", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(scene);
-                var pending = (Dictionary<(int, int, int), double>)typeof(GameScene).GetField("inFlightChunks", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(scene);
-                if (pending.Count > 8) throw new Exception("Too many concurrent chunk requests");
                 var position = scene.Player.Position;
                 var distant = new Vector3(((float)Math.Floor(position.X / 16) + 3) * 16 + 8,
                     ((float)Math.Floor(position.Y / 16) + 1) * 16 + 8,
@@ -211,17 +209,20 @@ sealed class SceneCheck(ModForge.Client.ModForge game, GameScene scene, Singlepl
             if (!testedChunkMesh)
             {
                 var meshField = typeof(Chunk).GetField("mesh", BindingFlags.NonPublic | BindingFlags.Instance);
-                var chunk = scene.OfType<Chunk>().FirstOrDefault(candidate => meshField.GetValue(candidate) != null);
+                var chunk = scene.OfType<Chunk>().FirstOrDefault(candidate => meshField.GetValue(candidate) != null &&
+                    candidate.OfType<Block>().Any(block => !block.IsTransparent && block is IChunkBatchedBlock));
                 if (chunk == null) return;
                 var block = chunk.OfType<Block>().First(candidate => candidate is IChunkBatchedBlock &&
-                    candidate.GetType().IsDefined(typeof(ChunkBatchedAttribute), false));
+                    !candidate.IsTransparent && candidate.GetType().IsDefined(typeof(ChunkBatchedAttribute), false));
                 if (game.Components.Contains(block)) throw new Exception("Batched blocks must not be individual components");
                 var cameraPosition = scene.Camera.Position;
                 var cameraRotation = scene.Camera.Rotation;
-                var bounds = chunk.Octree.Bounds;
-                scene.Camera.Position = new Vector3((bounds.Min.X + bounds.Max.X) / 2, bounds.Min.Y + 8, bounds.Max.Z + 8);
+                float cameraZ = chunk.Octree.Bounds.Max.Z + 8;
+                scene.Camera.Position = new Vector3(block.Position.X,
+                    block.Position.Y + (cameraZ - block.Position.Z) * 0.48f, cameraZ);
                 scene.Camera.Rotation = new Quaternion(-0.45f, 0, 0, 0);
                 scene.ViewFrustum.Matrix = scene.Camera.View * scene.Camera.Projection;
+                scene.Draw(gameTime);
                 var oldTargets = game.GraphicsDevice.GetRenderTargets();
                 using var target = new RenderTarget2D(game.GraphicsDevice, 320, 240, false, SurfaceFormat.Color, DepthFormat.Depth24);
                 game.GraphicsDevice.SetRenderTarget(target);

@@ -16,6 +16,7 @@ public sealed class ItemRenderer(GameScene scene) : IDisposable
     private static readonly (int Start, float Shade)[] Faces = [(0, 0.8f), (6, 0.6f), (12, 0.65f), (18, 0.6f), (24, 1f), (30, 0.5f)];
 
     private readonly Dictionary<Type, Texture2D> blockTextures = new();
+    private readonly HashSet<Texture2D> fallbackTextures = new();
     private readonly Dictionary<string, RenderTarget2D> icons = new();
     private BlockModelRenderer model;
     private BasicEffect effect;
@@ -101,11 +102,20 @@ public sealed class ItemRenderer(GameScene scene) : IDisposable
         foreach (var item in ModLoader.Items) GetIcon(item);
     }
 
+    internal void RefreshTextureQuality()
+    {
+        foreach (var icon in icons.Values) icon.Dispose();
+        icons.Clear();
+        foreach (var texture in fallbackTextures) texture.Dispose();
+        fallbackTextures.Clear();
+        blockTextures.Clear();
+    }
+
     // pose is applied in the item's space (grip at origin); scale sizes the whole model.
     public void DrawHeld(Item item, Matrix pose, float scale, Matrix view, Matrix projection, Color tint)
     {
         EnsureCreated();
-        var scaled = Matrix.CreateScale(scale) * pose;
+        var scaled = item.HeldRotation * Matrix.CreateScale(scale) * pose;
         if (item.BlockType != null)
         {
             DrawCube(GetBlockTexture(item.BlockType), Matrix.CreateScale(0.5f) * Matrix.CreateTranslation(0, 0.25f, 0) * scaled,
@@ -154,14 +164,14 @@ public sealed class ItemRenderer(GameScene scene) : IDisposable
         {
             texture = new Texture2D(scene.GraphicsDevice, 1, 1);
             texture.SetData(new[] { Color.Gray });
+            fallbackTextures.Add(texture);
         }
         return blockTextures[type] = texture;
     }
 
     public void Dispose()
     {
-        foreach (var icon in icons.Values) icon.Dispose();
-        icons.Clear();
+        RefreshTextureQuality();
         model?.Dispose();
         effect?.Dispose();
     }

@@ -37,11 +37,15 @@ supported, after the new overrides. Missing or unreadable textures use generated
 colors. All clients should install the same mods; there is no mod negotiation.
 
 `BaseWorldGen` creates deterministic plains, forests, deserts and mountains.
-Forests have more trees; deserts contain sand and sandstone, while mountains
+Forests have more trees, with oak, birch and spruce growing in plains and forests.
+Grass, dandelions, poppies and cornflowers grow on exposed grass in those biomes.
+Plants are non-solid cutouts; wood variants can be crafted into their matching
+planks and sticks. Deserts contain sand and sandstone, while mountains
 have gravel, stone and snow. Low terrain fills with water to sea level, with
 sandy lake beds. Terrain has a level spawn at `(0, 1, 0)`.
 Previously generated chunks remain unchanged, so boundaries against newly
-generated terrain in existing saves may be abrupt. Building the client also
+generated vegetation or trees in existing saves may be abrupt; explore new chunks
+or create a new world to see them. Building the client also
 builds the local server; published clients include it in `LocalServer`.
 
 Water sources are available as `base:water` (for example, `/give base:water`).

@@ -22,6 +22,7 @@ public class GameMenu : GameObject
     private SpriteFont font;
     private TabControl settingsTabs;
     private BoolInput vsyncInput;
+    private BoolInput ambientOcclusionInput;
     private SelectInput shadowQualityInput;
     private SelectInput textureQualityInput;
     private GUIPanel surface;
@@ -74,6 +75,16 @@ public class GameMenu : GameObject
             Game.ApplyVSync(enabled);
             GameSettings.Save();
         };
+        ambientOcclusionInput = new BoolInput(this)
+        {
+            Bounds = new Rectangle(529, 432, 36, 36),
+            Value = GameSettings.Current.AmbientOcclusion
+        };
+        ambientOcclusionInput.ValueChanged += enabled =>
+        {
+            GameSettings.Current.AmbientOcclusion = enabled;
+            GameSettings.Save();
+        };
         shadowQualityInput = new SelectInput(this)
         {
             Bounds = new Rectangle(350, 312, 215, 36),
@@ -115,6 +126,7 @@ public class GameMenu : GameObject
         settingsTabs?.Select(0);
         shadowQualityInput?.SelectValue(GameSettings.Current.ShadowQuality.ToString());
         textureQualityInput?.SelectValue(GameSettings.Current.TextureQuality.ToString());
+        if (ambientOcclusionInput != null) ambientOcclusionInput.Value = GameSettings.Current.AmbientOcclusion;
     }
 
     private void Close()
@@ -204,6 +216,7 @@ public class GameMenu : GameObject
                 if (videoTab)
                 {
                     vsyncInput.HandleInput(position, leftPressed);
+                    ambientOcclusionInput.HandleInput(position, leftPressed);
                     shadowQualityInput.HandleInput(position, leftPressed);
                     textureQualityInput.HandleInput(position, leftPressed);
                 }
@@ -241,6 +254,7 @@ public class GameMenu : GameObject
                         GameSettings.Current.RenderDistance = WorldSettings.MinRenderDistance;
                         GameSettings.Current.ShadowQuality = ShadowQualityLevel.High;
                         GameSettings.Current.TextureQuality = TextureQualityLevel.High;
+                        ambientOcclusionInput.Value = true;
                         vsyncInput.Value = true;
                         shadowQualityInput.SelectValue("High");
                         textureQualityInput.SelectValue("High");
@@ -328,6 +342,8 @@ public class GameMenu : GameObject
                 shadowQualityInput.Draw(spriteBatch);
                 DrawText("Texture quality", new Vector2(55, 380), Color.White);
                 textureQualityInput.Draw(spriteBatch);
+                DrawText("Ambient occlusion", new Vector2(55, 440), Color.White);
+                ambientOcclusionInput.Draw(spriteBatch);
             }
             DrawButton(new Rectangle(55, 566, 240, 46), "Reset defaults");
             DrawButton(new Rectangle(325, 566, 240, 46), "Back");

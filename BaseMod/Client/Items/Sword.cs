@@ -12,6 +12,7 @@ public sealed class Sword : Item
     public override string Icon => "S";
     public override int MaxDurability => 100;
     public override Color Color => new(105, 117, 128);
+    public override Matrix HeldRotation => Matrix.CreateRotationY(MathHelper.PiOver2);
     public override IReadOnlyList<ItemPart> Model => Parts;
     private static readonly ItemPart[] Parts =
     [

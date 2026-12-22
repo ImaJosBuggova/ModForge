@@ -18,8 +18,21 @@ public static class Client
     
     static readonly object sync = new();
     static TcpClient client;
+    private sealed class Traffic
+    {
+        public long Received;
+        public long Sent;
+    }
+    private static Traffic traffic = new();
     public static bool IsConnected { get { lock (sync) return client != null; } }
     public static event Action Disconnected;
+    public static (long received, long sent) TrafficBytes
+    {
+        get
+        {
+            lock (sync) return (Interlocked.Read(ref traffic.Received), Interlocked.Read(ref traffic.Sent));
+        }
+    }
 
     public static void Connect(string ip, short port, string username) => Connect(ip, (int)port, username);
 
@@ -31,14 +44,18 @@ public static class Client
         {
             connection.Connect(ip, port);
             var stream = connection.GetStream();
-            stream.SendPacket(new(0, Encoding.UTF8.GetBytes(username)));
+            var counters = new Traffic();
+            var login = new NetworkPacket(0, Encoding.UTF8.GetBytes(username));
+            stream.SendPacket(login);
+            Interlocked.Add(ref counters.Sent, 3 + login.Data.Length);
             lock (sync)
             {
                 while (packets.TryDequeue(out _)) { }
                 client = connection;
                 Stream = stream;
+                traffic = counters;
             }
-            new Thread(() => listnerThread(connection, stream)) { IsBackground = true }.Start();
+            new Thread(() => listnerThread(connection, stream, counters)) { IsBackground = true }.Start();
         }
         catch
         {
@@ -67,14 +84,20 @@ public static class Client
     public static bool TrySend(NetworkPacket packet)
     {
         NetworkStream stream;
-        lock (sync) stream = Stream;
+        Traffic counters;
+        lock (sync) { stream = Stream; counters = traffic; }
         if (stream == null) return false;
-        try { stream.SendPacket(packet); return true; }
+        try
+        {
+            stream.SendPacket(packet);
+            Interlocked.Add(ref counters.Sent, 3 + packet.Data.Length);
+            return true;
+        }
         catch (IOException) { return false; }
         catch (ObjectDisposedException) { return false; }
     }
 
-    static void listnerThread(TcpClient connection, NetworkStream stream)
+    static void listnerThread(TcpClient connection, NetworkStream stream, Traffic counters)
     {
         try
         {
@@ -86,6 +109,7 @@ public static class Client
                     Console.WriteLine("Disconnected from server.");
                     break;
                 }
+                Interlocked.Add(ref counters.Received, 3 + p.Data.Length);
                 lock (sync)
                 {
                     if (client != connection) break;

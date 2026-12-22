@@ -21,8 +21,8 @@ static class TerrainRegression
             return Convert.ToHexString(hash.GetHashAndReset());
         }
 
-        // Fingerprint captured from the pre-optimization generator, including block order and flags.
-        const string expected = "592E30FBC984C46658FE81D05DFF99E342A72AC080E232D652C81CB8D8D5BEBC";
+        // Captures terrain, vegetation, tree variants, block order and flags.
+        const string expected = "C075BA7BC2167DF6933A3E1E0CFFB1B51A2D6BB87EF01FB33E4C189D3E858EAF";
         string actual = Fingerprint(new BaseWorldGen());
         if (actual != expected) throw new Exception($"Terrain changed: {expected} != {actual}");
     }

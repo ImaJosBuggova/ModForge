@@ -24,6 +24,25 @@ sealed class ChunkCheck(ModForge.Client.ModForge game) : GameComponent(game)
         var parent = new GameObject(game);
         CheckAmbientOcclusion();
         AmbientOcclusionProbe.Run(game, time);
+        BenchmarkChunkLoading(parent, time);
+        int beforeCreation = ProbeBlock.Created;
+        using (var deferred = new Chunk(parent, new ChunkData
+        {
+            Size = 16,
+            TypeSet = [typeof(ProbeBlock).FullName],
+            Blocks = Enumerable.Range(0, 300).Select(i => new BlockData
+                { X = (byte)(i % 16), Y = (byte)(i / 256), Z = (byte)(i / 16 % 16) }).ToArray()
+        }))
+        {
+            Check(ProbeBlock.Created == beforeCreation && !deferred.IsReady, "chunk created blocks before loading");
+            deferred.ApplyUpdate(new(0, 0, 0, typeof(ProbeBlock).FullName, 7));
+            deferred.Update(time);
+            Check(ProbeBlock.Created - beforeCreation == 256 && !deferred.IsReady, "chunk loading did not respect per-update limit");
+            deferred.Update(time);
+            Check(ProbeBlock.Created - beforeCreation == 300 && deferred.IsReady &&
+                deferred.OfType<ProbeBlock>().Single(block => block.Position == Vector3.Zero).Health.Value == 7,
+                "deferred chunk loading lost a pending update");
+        }
         var data = new ChunkData
         {
             Size = 16,
@@ -124,9 +143,38 @@ sealed class ChunkCheck(ModForge.Client.ModForge game) : GameComponent(game)
         Check(Factor(true, true, false) < Factor(true, false, false),
             "two occupied sides should produce stronger corner occlusion");
     }
+
+    private static void BenchmarkChunkLoading(GameObject parent, GameTime time)
+    {
+        var data = new ChunkData
+        {
+            Size = 16,
+            TypeSet = [typeof(BatchedProbeBlock).FullName],
+            Blocks = (from x in Enumerable.Range(0, 16)
+                      from z in Enumerable.Range(0, 16)
+                      select new BlockData { X = (byte)x, Y = 1, Z = (byte)z }).ToArray()
+        };
+        var stopwatch = Stopwatch.StartNew();
+        int bufferCount = 0;
+        for (int i = 0; i < 20; i++)
+        {
+            using var chunk = new Chunk(parent, data);
+            chunk.Update(time);
+            var mesh = typeof(Chunk).GetField("mesh", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(chunk)!;
+            var batches = (System.Collections.IDictionary)typeof(ChunkMesh)
+                .GetField("batches", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(mesh)!;
+            bufferCount += batches.Count;
+        }
+        Console.WriteLine($"20 surface chunks: {stopwatch.Elapsed.TotalMilliseconds:F1} ms, {bufferCount / 20} mesh sections per chunk");
+        BatchedProbeBlock.Faces.Clear();
+    }
 }
 
-public sealed class ProbeBlock(GameObject parent) : Block(parent);
+public sealed class ProbeBlock : Block
+{
+    public static int Created;
+    public ProbeBlock(GameObject parent) : base(parent) => Created++;
+}
 
 [ChunkBatched]
 public sealed class BatchedProbeBlock(GameObject parent) : Block(parent), IChunkBatchedBlock

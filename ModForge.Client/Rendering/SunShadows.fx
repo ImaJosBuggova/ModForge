@@ -11,12 +11,36 @@ float4x4 ViewProjection;
 float4x4 LightViewProjection;
 float WorldLight;
 float ShadowStrength;
+float SunStrength;
 float ShadowTexelSize;
 float Cutout;
+float UseNormalMap;
+float UseSpecularMap;
+float3 CameraPosition;
 texture BlockTexture;
 texture ShadowMap;
-sampler BlockSampler = sampler_state { Texture = <BlockTexture>; };
-sampler ShadowSampler = sampler_state
+texture NormalMap;
+texture SpecularMap;
+sampler BlockSampler : register(s0) = sampler_state { Texture = <BlockTexture>; };
+sampler NormalSampler : register(s2) = sampler_state
+{
+    Texture = <NormalMap>;
+    MinFilter = Linear;
+    MagFilter = Linear;
+    MipFilter = None;
+    AddressU = Wrap;
+    AddressV = Wrap;
+};
+sampler SpecularSampler : register(s3) = sampler_state
+{
+    Texture = <SpecularMap>;
+    MinFilter = Linear;
+    MagFilter = Linear;
+    MipFilter = None;
+    AddressU = Wrap;
+    AddressV = Wrap;
+};
+sampler ShadowSampler : register(s1) = sampler_state
 {
     Texture = <ShadowMap>;
     MinFilter = Point;
@@ -38,6 +62,8 @@ struct VertexOutput
     float4 Color : COLOR0;
     float2 TexCoord : TEXCOORD0;
     float4 LightPosition : TEXCOORD1;
+    float3 WorldPosition : TEXCOORD2;
+    float3 SunDirection : TEXCOORD3;
 };
 
 VertexOutput MainVertex(VertexInput input)
@@ -47,6 +73,12 @@ VertexOutput MainVertex(VertexInput input)
     output.LightPosition = mul(input.Position, LightViewProjection);
     output.Color = input.Color;
     output.TexCoord = input.TexCoord;
+    output.WorldPosition = input.Position.xyz;
+    // Orthographic light depth grows away from the sun, so its world gradient points opposite to it.
+    output.SunDirection = -normalize(float3(
+        mul(float4(1, 0, 0, 0), LightViewProjection).z,
+        mul(float4(0, 1, 0, 0), LightViewProjection).z,
+        mul(float4(0, 0, 1, 0), LightViewProjection).z));
     return output;
 }
 
@@ -78,6 +110,52 @@ float ShadowSample(float2 uv, float receiverDepth)
     return receiverDepth - 0.0015 > depth ? 1.0 : 0.0;
 }
 
+float3 SafeNormalize(float3 value)
+{
+    return value * rsqrt(max(dot(value, value), 1e-20));
+}
+
+// The tangent frame comes from derivatives, so chunk vertices need no normals or tangents.
+float3 SurfaceNormal(float3 position, float2 texCoord)
+{
+    float3 positionDx = ddx(position);
+    float3 positionDy = ddy(position);
+    float2 texDx = ddx(texCoord);
+    float2 texDy = ddy(texCoord);
+    float orientation = texDx.x * texDy.y - texDx.y * texDy.x < 0.0 ? -1.0 : 1.0;
+    float3 tangent = SafeNormalize((positionDx * texDy.y - positionDy * texDx.y) * orientation);
+    // Texture V grows downwards while the normal map's green axis points up.
+    float3 up = SafeNormalize((positionDx * texDy.x - positionDy * texDx.x) * orientation);
+    float3 normal = SafeNormalize(cross(tangent, up));
+    float3 sample = tex2D(NormalSampler, texCoord).xyz * 2.0 - 1.0;
+    return SafeNormalize(lerp(normal,
+        SafeNormalize(tangent * sample.x + up * sample.y + normal * sample.z), UseNormalMap));
+}
+
+// Metallic-roughness Cook-Torrance BRDF, with Schlick Fresnel and GGX masking.
+float3 SunBrdf(float3 albedo, float3 normal, float3 view, float3 sun, float3 material)
+{
+    float roughness = clamp(material.r, 0.1, 1.0);
+    float metallic = saturate(material.g);
+    float3 f0 = lerp(0.08 * material.b, albedo, metallic);
+    float3 halfVector = SafeNormalize(view + sun);
+    float nv = saturate(dot(normal, view));
+    float nl = saturate(dot(normal, sun));
+    float nh = saturate(dot(normal, halfVector));
+    float vh = saturate(dot(view, halfVector));
+    float a = roughness * roughness;
+    float a2 = a * a;
+    float d = nh * nh * (a2 - 1.0) + 1.0;
+    float distribution = a2 / max(3.14159265 * d * d, 0.00001);
+    float k = (roughness + 1.0) * (roughness + 1.0) / 8.0;
+    float geometry = (nv / max(nv * (1.0 - k) + k, 0.00001)) *
+        (nl / max(nl * (1.0 - k) + k, 0.00001));
+    float3 fresnel = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);
+    float3 specular = distribution * geometry * fresnel / max(4.0 * nv * nl, 0.00001);
+    float3 diffuse = (1.0 - fresnel) * (1.0 - metallic) * albedo / 3.14159265;
+    return (diffuse + specular) * nl;
+}
+
 float4 MainPixel(VertexOutput input) : COLOR0
 {
     float4 color = tex2D(BlockSampler, input.TexCoord) * input.Color;
@@ -90,26 +168,41 @@ float4 MainPixel(VertexOutput input) : COLOR0
     float depthDy = ddy(light.z);
     float determinant = uvDx.x * uvDy.y - uvDx.y * uvDy.x;
     float2 depthGradient = 0.0;
-    // Account for receiver slope when comparing neighboring shadow-map texels.
+    // Account for receiver slope at each sampled texel center.
     if (abs(determinant) > 0.0000000001)
         depthGradient = float2(depthDx * uvDy.y - depthDy * uvDx.y,
             uvDx.x * depthDy - uvDy.x * depthDx) / determinant;
     float shadow = 0.0;
-    if (light.z > 0.0 && light.z < 1.0 && all(uv >= 0.0) && all(uv <= 1.0))
+    if (ShadowStrength > 0.0 && light.z > 0.0 && light.z < 1.0 && all(uv >= 0.0) && all(uv <= 1.0))
     {
+        float2 texel = uv / ShadowTexelSize - 0.5;
+        float2 baseTexel = floor(texel);
+        float2 fraction = frac(texel);
         [unroll]
-        for (int x = -1; x <= 1; x++)
+        for (int x = 0; x <= 1; x++)
         [unroll]
-        for (int y = -1; y <= 1; y++)
+        for (int y = 0; y <= 1; y++)
         {
-            float2 offset = float2(x, y) * ShadowTexelSize;
-            float receiver = light.z + clamp(dot(depthGradient, offset), -0.005, 0.005);
-            shadow += ShadowSample(uv + offset, receiver);
+            float2 sampleUv = clamp((baseTexel + float2(x, y) + 0.5) * ShadowTexelSize,
+                0.5 * ShadowTexelSize, 1.0 - 0.5 * ShadowTexelSize);
+            float receiver = light.z + dot(depthGradient, sampleUv - uv);
+            float weight = (x == 0 ? 1.0 - fraction.x : fraction.x) *
+                (y == 0 ? 1.0 - fraction.y : fraction.y);
+            shadow += ShadowSample(sampleUv, receiver) * weight;
         }
         float edge = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
-        shadow *= ShadowStrength / 9.0 * saturate(edge / (ShadowTexelSize * 2.0));
+        shadow *= ShadowStrength * saturate(edge / (ShadowTexelSize * 2.0));
     }
-    return float4(color.rgb * WorldLight * (1.0 - shadow), color.a);
+    float3 normal = SurfaceNormal(input.WorldPosition, input.TexCoord);
+    float3 sun = SafeNormalize(input.SunDirection);
+    float3 view = SafeNormalize(CameraPosition - input.WorldPosition);
+    float3 material = lerp(float3(0.85, 0.0, 0.5), tex2D(SpecularSampler, input.TexCoord).rgb,
+        UseSpecularMap);
+    float3 albedo = pow(max(color.rgb, 0.0), 2.2);
+    float sunlit = saturate(SunStrength - shadow / 0.55);
+    // The ambient term approximates sky illumination; no environment reflections are available.
+    float3 linearColor = WorldLight * (0.32 * albedo + 2.5 * sunlit * SunBrdf(albedo, normal, view, sun, material));
+    return float4(pow(max(linearColor, 0.0), 1.0 / 2.2), color.a);
 }
 
 technique ShadowDepth { pass P0 { VertexShader = compile VS_PROFILE DepthVertex(); PixelShader = compile PS_PROFILE DepthPixel(); } }

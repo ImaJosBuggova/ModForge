@@ -41,9 +41,10 @@ static class BiomeProbe
                 foreach (var block in generator.GetChunkBlocks(chunkX, chunkY, chunkZ))
                     Check(chunk.TryAdd((block.X, chunkY * 16 + block.Y, block.Z), block.Type),
                         "A biome chunk contains overlapping blocks");
-            var terrainColumns = chunk.Where(pair =>
-                    pair.Value != typeof(LogBlock).FullName && pair.Value != typeof(LeavesBlock).FullName &&
-                    pair.Value != typeof(WaterBlock).FullName)
+            var terrainColumns = chunk.Where(pair => pair.Value == typeof(GrassBlock).FullName ||
+                    pair.Value == typeof(DirtBlock).FullName || pair.Value == typeof(StoneBlock).FullName ||
+                    pair.Value == typeof(SandBlock).FullName || pair.Value == typeof(SandstoneBlock).FullName ||
+                    pair.Value == typeof(GravelBlock).FullName || pair.Value == typeof(SnowBlock).FullName)
                 .GroupBy(pair => (pair.Key.x, pair.Key.z))
                 .ToDictionary(group => group.Key, group => group.MaxBy(pair => pair.Key.y));
             for (int x = 0; x < 16; x++)
@@ -77,7 +78,9 @@ static class BiomeProbe
                         Check(chunk.GetValueOrDefault((x, y, z)) == typeof(WaterBlock).FullName,
                             $"Missing water at ({worldX}, {y}, {worldZ})");
                 }
-                if (chunk.GetValueOrDefault((x, terrain.Key.y + 1, z)) == typeof(LogBlock).FullName)
+                if (chunk.GetValueOrDefault((x, terrain.Key.y + 1, z)) is string trunk &&
+                    (trunk == typeof(LogBlock).FullName || trunk == typeof(BirchLogBlock).FullName ||
+                     trunk == typeof(SpruceLogBlock).FullName))
                 {
                     Check(biome is "Plains" or "Forest", $"Tree on {biome} at ({worldX}, {worldZ})");
                     trees[biome] = trees.GetValueOrDefault(biome) + 1;
@@ -119,7 +122,7 @@ static class BiomeProbe
         foreach (var (position, block) in blocks)
         {
             var (x, y, z) = position;
-            if (block.Type == typeof(WaterBlock).FullName || block.Type == typeof(LeavesBlock).FullName)
+            if (!block.Opaque)
             {
                 Check(block.Surface, "Transparent blocks must be included in snapshots");
                 continue;
@@ -128,8 +131,7 @@ static class BiomeProbe
             bool zSeam = (z is 15 or 16) && x >= 1 && x <= 14;
             if ((!xSeam && !zSeam) || y >= 47) continue;
             bool Open((int, int, int) point) =>
-                !blocks.TryGetValue(point, out var neighbor) || neighbor.Type == typeof(WaterBlock).FullName ||
-                neighbor.Type == typeof(LeavesBlock).FullName;
+                !blocks.TryGetValue(point, out var neighbor) || !neighbor.Opaque;
             bool exposed = Open((x, y + 1, z)) || Open((x - 1, y, z)) ||
                 Open((x + 1, y, z)) || Open((x, y, z - 1)) || Open((x, y, z + 1));
             Check(block.Surface == exposed,

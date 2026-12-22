@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using Microsoft.Xna.Framework;
@@ -16,14 +15,16 @@ public class Chunk : GameObject
     //public List<Block> Blocks { get; private set; } = [];
     public OctreeNode Octree { get; private set; }
 
-    private readonly ConcurrentQueue<Block> blockLoadQueue = new();
+    private BlockData[] pendingBlocks;
+    private Type[] blockTypes;
+    private int nextBlock;
     private readonly Dictionary<(int x, int y, int z), Block> blocksByPosition = new();
     private ChunkMesh mesh;
     private bool initialized;
     private int transparentBlocks;
     private int shadowCasters;
     private readonly Queue<BlockInteractionUpdate> pendingUpdates = new();
-    public bool IsReady => blockLoadQueue.IsEmpty;
+    public bool IsReady => nextBlock == pendingBlocks.Length;
     internal bool IsInitialized => initialized;
     internal bool HasTransparentBlocks => transparentBlocks > 0;
     internal bool HasShadowCasters => shadowCasters > 0;
@@ -31,11 +32,17 @@ public class Chunk : GameObject
     internal void InvalidateBoundary(int dx, int dy, int dz) => mesh?.InvalidateBoundary(dx, dy, dz);
     internal void InvalidatePosition((int x, int y, int z) position) => mesh?.InvalidatePosition(position);
 
-    public Chunk(GameObject parent, byte[] data) : base(parent)
+    public Chunk(GameObject parent, byte[] data) : this(parent, Deserialize(data)) { }
+
+    private static ChunkData Deserialize(byte[] data)
     {
         ChunkData chunkData = new();
         chunkData.Deserialize(data);
+        return chunkData;
+    }
 
+    public Chunk(GameObject parent, ChunkData chunkData) : base(parent)
+    {
         int chunkX = chunkData.X * 16;
         int chunkY = chunkData.Y * 16;
         int chunkZ = chunkData.Z * 16;
@@ -44,23 +51,18 @@ public class Chunk : GameObject
 
         Octree = new OctreeNode(new BoundingBox(min, min + new Vector3(chunkData.Size)));
 
-        var types = chunkData.TypeSet.Select(ModLoader.ResolveBlockType).ToArray();
-
-        foreach(var svrBlock in chunkData.Blocks)
-        {
-            var type = svrBlock.T < types.Length ? types[svrBlock.T] : ModLoader.FallbackBlockType;
-            var block = (Block)Activator.CreateInstance(type, this);
-            block.Position = new Vector3(chunkX + svrBlock.X, chunkY + svrBlock.Y, chunkZ + svrBlock.Z);
-            //block.DrawOrder = 2;
-            //block.Initialize();
-            blockLoadQueue.Enqueue(block);
-        }
+        blockTypes = chunkData.TypeSet.Select(ModLoader.ResolveBlockType).ToArray();
+        pendingBlocks = chunkData.Blocks;
     }
     public override void Update(GameTime gameTime)
     {
         int loaded = 0;
-        while (loaded < BlocksPerUpdate && blockLoadQueue.TryDequeue(out var block))
+        while (loaded < BlocksPerUpdate && nextBlock < pendingBlocks.Length)
         {
+            var data = pendingBlocks[nextBlock++];
+            var type = data.T < blockTypes.Length ? blockTypes[data.T] : ModLoader.FallbackBlockType;
+            var block = (Block)Activator.CreateInstance(type, this);
+            block.Position = Octree.Bounds.Min + new Vector3(data.X, data.Y, data.Z);
             if (IsBatched(block))
             {
                 AddLocal(block);
@@ -72,11 +74,14 @@ public class Chunk : GameObject
             Octree.Insert(block);
             loaded++;
         }
-        if (!blockLoadQueue.IsEmpty)
+        if (!IsReady)
         {
             base.Update(gameTime);
             return;
         }
+        pendingBlocks = [];
+        blockTypes = [];
+        nextBlock = 0;
         initialized = true;
         while (pendingUpdates.TryDequeue(out var update)) ApplyUpdateCore(update);
         RebuildMesh();

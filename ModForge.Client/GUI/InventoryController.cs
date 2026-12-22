@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
@@ -17,12 +18,16 @@ public sealed class InventoryController : GUIElement
     private KeyboardState previousKeyboard;
     private MouseState previousMouse;
     private InventoryState own;
+    private InventoryState confirmed;
+    private readonly Queue<(int id, int source, int destination, InventorySlot sourceItem, InventorySlot destinationItem)> pendingMoves = new();
+    private int nextMoveId = 1;
+    private double pendingAge;
+    private bool predictionSuspended;
     private InventoryState viewed;
     private int? pendingInspect;
     private int? selected;
     private InventorySlot selectedItem;
     private int? pressedSlot;
-    private bool pendingSwap;
     private bool suppressInput;
     private readonly Item[] slotItems = new Item[InventoryProtocol.SlotCount];
     private readonly Texture2D[] slotIcons = new Texture2D[InventoryProtocol.SlotCount];
@@ -80,15 +85,35 @@ public sealed class InventoryController : GUIElement
             else Console.WriteLine("Invalid crafting status received.");
             return true;
         }
+        if (packet.Code == InventoryProtocol.PredictedOperationCode)
+        {
+            if (!InventoryProtocol.TryReadPredictedResult(packet.Data, out int requestId, out var result) ||
+                pendingMoves.Count == 0 || pendingMoves.Peek().id != requestId ||
+                confirmed == null || result.PlayerId != confirmed.PlayerId)
+            {
+                Console.WriteLine("Invalid inventory operation response.");
+                return true;
+            }
+            pendingMoves.Dequeue();
+            pendingAge = 0;
+            if (pendingMoves.Count == 0) predictionSuspended = false;
+            ApplyState(result);
+            return true;
+        }
         if (packet.Code != InventoryProtocol.StateCode) return false;
-        if (!InventoryProtocol.TryDeserialize(packet.Data, out var state)) return true;
+        if (!InventoryProtocol.TryDeserialize(packet.Data, out var state))
+        {
+            Console.WriteLine("Invalid inventory state received.");
+            return true;
+        }
         if (!state.ReadOnly)
         {
-            own = state;
-            pendingSwap = false;
-            if (selected is int source && state.Slots[source] != selectedItem)
-                selected = null;
-            if (IsOpen && viewed?.ReadOnly != true) viewed = own;
+            if (confirmed != null && state.PlayerId != confirmed.PlayerId)
+            {
+                Console.WriteLine("Inventory state belongs to another player.");
+                return true;
+            }
+            ApplyState(state);
         }
         else if (pendingInspect == state.PlayerId && !scene.IsMenuOpen && scene.Chat?.BlocksGameplay != true &&
                  scene.HasInitialState && !scene.Player.IsDead)
@@ -97,6 +122,24 @@ public sealed class InventoryController : GUIElement
             Open(state);
         }
         return true;
+    }
+
+    private void ApplyState(InventoryState state)
+    {
+        confirmed = state;
+        var slots = (InventorySlot[])state.Slots.Clone();
+        if (!predictionSuspended)
+            foreach (var (_, source, destination, sourceItem, destinationItem) in pendingMoves)
+                if (slots[source] == sourceItem && slots[destination] == destinationItem)
+                    (slots[source], slots[destination]) = (slots[destination], slots[source]);
+        own = state with { Slots = slots };
+        if (selected is int selectedSlot && own.Slots[selectedSlot] != selectedItem)
+        {
+            selected = null;
+            selectedItem = null;
+            pressedSlot = null;
+        }
+        if (IsOpen && viewed?.ReadOnly != true) viewed = own;
     }
 
     public bool RequestInspect(int playerId)
@@ -118,6 +161,16 @@ public sealed class InventoryController : GUIElement
     {
         suppressInput = false;
         craftingRemaining = Math.Max(0, craftingRemaining - gameTime.ElapsedGameTime.TotalSeconds);
+        if (pendingMoves.Count > 0 && !predictionSuspended)
+        {
+            pendingAge += gameTime.ElapsedGameTime.TotalSeconds;
+            if (!Client.IsConnected || pendingAge >= 10)
+            {
+                predictionSuspended = true;
+                Console.WriteLine("Inventory prediction timed out or disconnected; waiting for server confirmation.");
+                ApplyState(confirmed);
+            }
+        }
         HandleInput(Keyboard.GetState(), Mouse.GetState(), Game.IsActive);
     }
 
@@ -172,7 +225,7 @@ public sealed class InventoryController : GUIElement
                     }
                 }
             }
-            else if (IsOpen && pressed && viewed?.ReadOnly == false && !pendingSwap)
+            else if (IsOpen && pressed && viewed?.ReadOnly == false && !predictionSuspended)
             {
                 int slot = SlotAt(mouse.Position);
                 pressedSlot = slot >= 0 ? slot : null;
@@ -188,7 +241,7 @@ public sealed class InventoryController : GUIElement
                 }
                 else { selected = null; selectedItem = null; }
             }
-            else if (IsOpen && released && selected is int source && pressedSlot == source && !pendingSwap)
+            else if (IsOpen && released && selected is int source && pressedSlot == source && !predictionSuspended)
             {
                 int destination = SlotAt(mouse.Position);
                 if (destination >= 0 && destination != source) Move(source, destination);
@@ -201,8 +254,22 @@ public sealed class InventoryController : GUIElement
 
     private void Move(int source, int destination)
     {
-        pendingSwap = Client.TrySend(new NetworkPacket(InventoryProtocol.OperationCode,
-            [InventoryProtocol.Swap, (byte)source, (byte)destination]));
+        if (pendingMoves.Count >= 128)
+        {
+            Console.WriteLine("Too many pending inventory operations; waiting for the server.");
+        }
+        else
+        {
+            int id = nextMoveId;
+            nextMoveId = id == int.MaxValue ? 1 : id + 1;
+            if (Client.TrySend(new NetworkPacket(InventoryProtocol.PredictedOperationCode,
+                InventoryProtocol.PredictedSwap(id, (byte)source, (byte)destination, own))))
+            {
+                pendingMoves.Enqueue((id, source, destination, own.Slots[source], own.Slots[destination]));
+                ApplyState(confirmed);
+            }
+            else Console.WriteLine("Could not send inventory operation.");
+        }
         selected = null;
         selectedItem = null;
         pressedSlot = null;
@@ -382,7 +449,8 @@ public sealed class InventoryController : GUIElement
         else if (!viewed.ReadOnly)
         {
             var bottom = SlotBounds(20).Bottom;
-            DrawFitted("Click or drag items. Equipment requires matching gear.",
+            DrawFitted(predictionSuspended ? "Waiting for inventory confirmation from server." :
+                "Click or drag items. Equipment requires matching gear.",
                 new Vector2(first.X, Math.Min(GraphicsDevice.Viewport.Height - 22, bottom + 12)),
                 Math.Max(1, GraphicsDevice.Viewport.Width - 2 * first.X), new Color(157, 199, 205));
         }

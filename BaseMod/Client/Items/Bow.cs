@@ -11,6 +11,7 @@ public sealed class Bow : Item
     public override string Name => "Bow";
     public override string Icon => "B";
     public override Color Color => new(131, 92, 54);
+    public override Matrix HeldRotation => Matrix.CreateRotationY(MathHelper.PiOver2);
     public override IReadOnlyList<ItemPart> Model => Parts;
     private static readonly ItemPart[] Parts =
     [

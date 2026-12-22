@@ -94,6 +94,26 @@ static class Test
         service.HandlePacket(connection, new NetworkPacket(10, [1, 1, 10]));
         moved = State(client, false);
         Check(moved.Slots[1]?.ItemId == "base:survey" && moved.Slots[10]?.ItemId == "base:clock", "Swap occupied slots");
+        service.HandlePacket(connection, new NetworkPacket(InventoryProtocol.PredictedOperationCode,
+            InventoryProtocol.PredictedSwap(42, 1, 2, moved)));
+        var result = Receive(client);
+        Check(result.Code == InventoryProtocol.PredictedOperationCode, "Predicted response code");
+        Check(InventoryProtocol.TryReadPredictedResult(result.Data, out var requestId, out var predicted) &&
+            requestId == 42 && predicted!.Slots[2]?.ItemId == "base:survey", "Predicted swap acknowledgement");
+        var stale = predicted!;
+        service.HandlePacket(connection, new NetworkPacket(InventoryProtocol.PredictedOperationCode,
+            InventoryProtocol.PredictedSwap(43, 2, 1, predicted!)));
+        result = Receive(client);
+        Check(InventoryProtocol.TryReadPredictedResult(result.Data, out requestId, out predicted) &&
+            requestId == 43 && predicted!.Slots[1]?.ItemId == "base:survey", "Ordered predicted acknowledgements");
+        service.HandlePacket(connection, new NetworkPacket(InventoryProtocol.PredictedOperationCode,
+            InventoryProtocol.PredictedSwap(46, 1, 2, stale)));
+        result = Receive(client);
+        Check(InventoryProtocol.TryReadPredictedResult(result.Data, out requestId, out predicted) &&
+            requestId == 46 && predicted!.Slots[1]?.ItemId == "base:survey" && predicted.Slots[2]?.ItemId == "base:signal",
+            "Stale predicted move must not move an unexpected item");
+        service.HandlePacket(connection, new NetworkPacket(InventoryProtocol.PredictedOperationCode, [1, 0, 1, 0, 0, 0, 0]));
+        NoPacket(client);
         foreach (byte[] invalid in new byte[][] { [], [1], [1, 0, 37], [2, 0, 1], [1, 0, 1, 0] })
         {
             service.HandlePacket(connection, new NetworkPacket(10, invalid));
@@ -130,6 +150,12 @@ static class Test
         service.HandlePacket(connection, new NetworkPacket(10, [1, 1, 30]));
         moved = State(client, false);
         Check(moved.Slots[1]?.Count == 10 && moved.Slots[30]?.ItemId == "test:helm2", "Reject mismatched equipment");
+        service.HandlePacket(connection, new NetworkPacket(InventoryProtocol.PredictedOperationCode,
+            InventoryProtocol.PredictedSwap(45, 1, 30, moved)));
+        result = Receive(client);
+        Check(InventoryProtocol.TryReadPredictedResult(result.Data, out requestId, out predicted) &&
+            requestId == 45 && predicted!.Slots[1]?.Count == 10 && predicted.Slots[30]?.ItemId == "test:helm2",
+            "Rejected equipment prediction must return unchanged state");
         Check(!service.SetSlot(observerId, 30, new InventorySlot("test:helm", 2)) &&
               !service.SetSlot(observerId, 31, new InventorySlot("test:helm", 1)) &&
               !service.SetSlot(observerId, 22, new InventorySlot("test:ring", 2)), "Reject invalid equipment grants");
@@ -198,6 +224,13 @@ static class Test
         connection.Stats.Get<int>("Health").Value = 0;
         service.HandlePacket(connection, new NetworkPacket(10, [1, 0, 1]));
         NoPacket(client);
+        service.HandlePacket(connection, new NetworkPacket(InventoryProtocol.PredictedOperationCode,
+            InventoryProtocol.PredictedSwap(44, 1, 10,
+                new InventoryState(observerId, false, new InventorySlot?[InventoryProtocol.SlotCount]))));
+        result = Receive(client);
+        Check(InventoryProtocol.TryReadPredictedResult(result.Data, out requestId, out predicted) &&
+            requestId == 44 && predicted!.Slots[1]?.ItemId == "plugin:custom",
+            "Rejected predicted move must receive an authoritative acknowledgement");
         connection.Stats.Get<int>("Health").Value = 20;
 
         Sql(factory, $"DELETE FROM InventorySlots WHERE PlayerId = {observerId}; " +

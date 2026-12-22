@@ -39,6 +39,7 @@ if (args[0] == "write")
     GameSettings.Current.VSync = false;
     GameSettings.Current.ShadowQuality = ShadowQualityLevel.Medium;
     GameSettings.Current.TextureQuality = TextureQualityLevel.Low;
+    GameSettings.Current.AmbientOcclusion = false;
     GameSettings.Current.Username = "Builder_42";
     GameSettings.Save();
     if (GameSettings.LastError != null) throw new Exception(GameSettings.LastError);
@@ -52,7 +53,7 @@ else if (args[0] == "read")
         GameSettings.Current.Username != "Builder_42" || GameSettings.Current.RenderDistance != 12 || GameSettings.Current.VSync)
         throw new Exception("Settings did not survive restart");
     if (GameSettings.Current.ShadowQuality != ShadowQualityLevel.Medium ||
-        GameSettings.Current.TextureQuality != TextureQualityLevel.Low)
+        GameSettings.Current.TextureQuality != TextureQualityLevel.Low || GameSettings.Current.AmbientOcclusion)
         throw new Exception("Graphics quality settings did not survive restart");
 }
 else if (args[0] == "legacy")
@@ -77,6 +78,7 @@ else if (GameSettings.Current.RenderDistance != int.Parse(args[0]))
             self.assertFalse(settings["VSync"])
             self.assertEqual(settings["ShadowQuality"], int(2))
             self.assertEqual(settings["TextureQuality"], int(0))
+            self.assertFalse(settings["AmbientOcclusion"])
             subprocess.run(["dotnet", str(executable), "read"], check=True, env=environment)
             settings.pop("ShadowQuality")
             settings["SunShadows"] = False

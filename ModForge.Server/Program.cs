@@ -49,6 +49,14 @@ Server.PacketReceived += (sender, packet) =>
 {
     var client = (NetworkPlayer?)sender;
     if(client == null) return;
+    if (packet.Code == PingProtocol.Code)
+    {
+        if (client.Player == null || packet.Data.Length != PingProtocol.PayloadSize) return;
+        try { client.Stream.SendPacket(new(PingProtocol.Code, packet.Data)); }
+        catch (IOException exception) { Console.Error.WriteLine($"Ping response failed: {exception.Message}"); }
+        catch (ObjectDisposedException exception) { Console.Error.WriteLine($"Ping response failed: {exception.Message}"); }
+        return;
+    }
     if (blocks.HandlePacket(client, packet)) return;
     if (replication.HandleSelectedHotbarPacket(client, packet)) return;
     if (packet.Code == 15)
@@ -88,6 +96,26 @@ Server.PacketReceived += (sender, packet) =>
         var request = new ChunkRequestData();
         request.Deserialize(packet.Data);
         chunkRequests.TryQueue(client, request);
+    }
+    else if (packet.Code == ChunkBatchProtocol.RequestCode)
+    {
+        if (client.Player == null) return;
+        if (!ChunkBatchProtocol.TryReadRequest(packet.Data, out var batch))
+        {
+            Console.Error.WriteLine($"Invalid chunk batch request from {client.Player.Username}.");
+            return;
+        }
+        chunkRequests.TryQueueBatch(client, batch);
+    }
+    else if (packet.Code == ChunkBatchProtocol.AreaCode)
+    {
+        if (client.Player == null) return;
+        if (!ChunkBatchProtocol.TryReadAreaRequest(packet.Data, out int id, out int x, out int y, out int z, out int radius))
+        {
+            Console.Error.WriteLine($"Invalid chunk area request from {client.Player.Username}.");
+            return;
+        }
+        chunkRequests.QueueArea(client, id, x, y, z, radius);
     }
     else if(packet.Code == 2)
     {

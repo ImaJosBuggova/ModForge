@@ -25,6 +25,16 @@ public interface IAnimatedChunkBatchedBlock
     void UpdateChunkTexture(Texture2D texture, GameTime gameTime);
 }
 
+public interface ICrossedPlantBlock;
+
+public interface IFluidBlock
+{
+    string FluidId { get; }
+    int FlowLevel { get; }
+    int MaxFlowLevel { get; }
+    Type FlowBlockType(int level);
+}
+
 public abstract class Block : Object3D
 {
     public BoundingBox BoundingBox { get; private set; }

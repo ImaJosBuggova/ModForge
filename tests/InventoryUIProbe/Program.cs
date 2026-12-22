@@ -1,7 +1,9 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Buffers.Binary;
 using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
 using ModForge.Client;
 using ModForge.Client.GUI;
@@ -35,6 +37,87 @@ sealed class CheckInventory(ModForge.Client.ModForge game, TcpClient peer) : Gam
         var bounds = type.GetMethod("SlotBounds", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var selected = type.GetField("selected", BindingFlags.Instance | BindingFlags.NonPublic)!;
         typeof(GameScene).GetProperty("HasInitialState")!.SetValue(scene, true);
+        var overlay = game.Components.OfType<DebugOverlay>().Single();
+        if (overlay.DrawOrder <= scene.PlayerHUD.DrawOrder ||
+            game.Components.OfType<ModForge.Client.World.TransparentChunkRenderer>().Any(renderer => renderer.DrawOrder >= overlay.DrawOrder))
+            throw new Exception("Debug overlay must draw after terrain and world effects");
+        var debugType = typeof(DebugOverlay);
+        var debugInput = debugType.GetMethod("HandleKeyboard", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var visible = debugType.GetField("visible", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        void DebugKey(bool pressed, bool active = true) => debugInput.Invoke(overlay,
+            [pressed ? new KeyboardState(Keys.F5) : new KeyboardState(), active]);
+        bool IsDebugVisible() => (bool)visible.GetValue(overlay)!;
+        DebugKey(true);
+        if (!IsDebugVisible()) throw new Exception("F5 did not enable debug overlay");
+        DebugKey(true);
+        if (!IsDebugVisible()) throw new Exception("Holding F5 toggled the overlay twice");
+        var oldPosition = scene.Player.Position;
+        scene.Player.Position = new Vector3(-0.1f, 16, -16.1f);
+        var requested = (HashSet<(int, int, int)>)typeof(GameScene).GetField("requestedChunks", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(scene)!;
+        var loaded = (HashSet<(int, int, int)>)typeof(GameScene).GetField("loadedChunks", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(scene)!;
+        requested.UnionWith([(0, 0, 0), (1, 0, 0), (2, 0, 0)]);
+        loaded.UnionWith([(0, 0, 0), (1, 0, 0)]);
+        string info = (string)debugType.GetMethod("DebugText", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(overlay, null)!;
+        if (!info.Contains("Chunk: -1, 1, -2") || !info.Contains("Chunks received/requested: 2/3") ||
+            !info.Contains("Ping: N/A"))
+            throw new Exception($"Debug info does not report chunk position and progress correctly: {info}");
+        requested.Clear();
+        loaded.Clear();
+        scene.Player.Position = oldPosition;
+        using (var target = new RenderTarget2D(game.GraphicsDevice, 640, 360, false, SurfaceFormat.Color, DepthFormat.Depth24))
+        {
+            var oldTargets = game.GraphicsDevice.GetRenderTargets();
+            game.GraphicsDevice.SetRenderTarget(target);
+            game.GraphicsDevice.Clear(ClearOptions.Target | ClearOptions.DepthBuffer, Color.Magenta, 0f, 0);
+            game.GraphicsDevice.DepthStencilState = DepthStencilState.Default;
+            overlay.Draw(time);
+            var pixels = new Color[640 * 360];
+            target.GetData(pixels);
+            if (pixels.Count(pixel => pixel != Color.Magenta) < 100)
+                throw new Exception("Debug overlay did not render");
+            game.GraphicsDevice.SetRenderTargets(oldTargets);
+        }
+        debugType.GetMethod("UpdatePing", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(overlay, [1d]);
+        var pingRequest = peer.GetStream().HandlePacket() ?? throw new Exception("Missing ping request");
+        if (pingRequest.Code != PingProtocol.Code || pingRequest.Data.Length != PingProtocol.PayloadSize)
+            throw new Exception("Invalid ping request");
+        var processPing = debugType.GetMethod("Process", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var wrongPing = new byte[8];
+        BinaryPrimitives.WriteInt64LittleEndian(wrongPing, BinaryPrimitives.ReadInt64LittleEndian(pingRequest.Data) + 1);
+        processPing.Invoke(overlay, [new NetworkPacket(PingProtocol.Code, wrongPing)]);
+        info = (string)debugType.GetMethod("DebugText", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(overlay, null)!;
+        if (!info.Contains("Ping: N/A")) throw new Exception("Mismatched ping response accepted");
+        processPing.Invoke(overlay, [pingRequest]);
+        info = (string)debugType.GetMethod("DebugText", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(overlay, null)!;
+        if (info.Contains("Ping: N/A") || !info.Contains(" ms")) throw new Exception("Ping not displayed");
+        debugType.GetMethod("UpdatePing", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(overlay, [4d]);
+        peer.GetStream().HandlePacket();
+        debugType.GetMethod("UpdatePing", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(overlay, [10d]);
+        info = (string)debugType.GetMethod("DebugText", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(overlay, null)!;
+        if (!info.Contains("Ping: N/A")) throw new Exception("Timed out ping was not cleared");
+        peer.GetStream().HandlePacket();
+        debugType.GetField("frames", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(overlay, 120);
+        debugType.GetField("updates", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(overlay, 80);
+        peer.GetStream().SendPacket(new NetworkPacket(77, new byte[200]));
+        if (!SpinWait.SpinUntil(() => Client.TrafficBytes.received >= 203, 5000))
+            throw new Exception("Client did not count debug network traffic");
+        var traffic = Client.TrafficBytes;
+        debugType.GetField("lastReceived", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(overlay, 0L);
+        debugType.GetField("lastSent", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(overlay, 0L);
+        debugType.GetMethod("Sample", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(overlay, [2d]);
+        if ((double)debugType.GetField("fps", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(overlay)! != 60 ||
+            (double)debugType.GetField("ups", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(overlay)! != 40)
+            throw new Exception("FPS or UPS calculation is incorrect");
+        if ((double)debugType.GetField("download", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(overlay)! != traffic.received / 2d ||
+            (double)debugType.GetField("upload", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(overlay)! != traffic.sent / 2d)
+            throw new Exception("Download or upload rate calculation is incorrect");
+        DebugKey(false);
+        DebugKey(true, false);
+        if (!IsDebugVisible()) throw new Exception("Inactive window toggled debug overlay");
+        DebugKey(false);
+        DebugKey(true);
+        if (IsDebugVisible()) throw new Exception("F5 did not disable debug overlay");
+        DebugKey(false);
         var slots = new InventorySlot[InventoryProtocol.SlotCount];
         slots[0] = new("test:a", 5);
         slots[1] = new("test:b", 1);
@@ -50,31 +133,92 @@ sealed class CheckInventory(ModForge.Client.ModForge game, TcpClient peer) : Gam
             Input([], At(slot), ButtonState.Pressed);
             Input([], At(slot), ButtonState.Released);
         }
-        void ExpectMove(byte from, byte to)
+        int ExpectMove(byte from, byte to)
         {
             var packet = peer.GetStream().HandlePacket() ?? throw new Exception("Missing operation");
-            if (packet.Code != InventoryProtocol.OperationCode || !packet.Data.SequenceEqual(new byte[] { InventoryProtocol.Swap, from, to }))
+            if (packet.Code != InventoryProtocol.PredictedOperationCode ||
+                !InventoryProtocol.TryReadPredictedSwap(packet.Data, out int id, out byte source, out byte destination, out _) ||
+                source != from || destination != to)
                 throw new Exception("Incorrect operation");
+            return id;
         }
+        void Ack(int id) => inventory.Process(new NetworkPacket(InventoryProtocol.PredictedOperationCode,
+            InventoryProtocol.PredictedResult(id, new InventoryState(1, false, (InventorySlot[])slots.Clone()))));
         Input([Keys.Tab], Point.Zero, ButtonState.Released);
         Input([], Point.Zero, ButtonState.Released);
         if (!inventory.IsOpen || !game.IsMouseVisible || game.LockMouse) throw new Exception("Inventory did not open");
+        DebugKey(true);
+        if (IsDebugVisible()) throw new Exception("F5 toggled debug overlay in inventory");
+        DebugKey(false);
         Click(0);
         if ((int?)selected.GetValue(inventory) != 0) throw new Exception("Item not picked up");
         inventory.Draw(time);
         Click(10);
-        ExpectMove(0, 10);
-        (slots[0], slots[10]) = (slots[10], slots[0]);
+        int first = ExpectMove(0, 10);
+        if (inventory.Own.Slots[0] != null || inventory.Own.Slots[10]?.ItemId != "test:a")
+            throw new Exception("Move did not update inventory immediately");
+        Click(10);
+        Click(1);
+        int second = ExpectMove(10, 1);
+        if (inventory.Own.Slots[1]?.ItemId != "test:a" || inventory.Own.Slots[10]?.ItemId != "test:b")
+            throw new Exception("Second move did not predict immediately");
+        slots[2] = new("test:external", 1);
         State();
+        if (inventory.Own.Slots[1]?.ItemId != "test:a" || inventory.Own.Slots[2]?.ItemId != "test:external")
+            throw new Exception("Unsolicited update did not reapply pending moves");
+        (slots[0], slots[10]) = (slots[10], slots[0]);
+        Ack(first);
+        if (inventory.Own.Slots[1]?.ItemId != "test:a" || inventory.Own.Slots[10]?.ItemId != "test:b")
+            throw new Exception("First acknowledgement lost the later predicted move");
+        (slots[10], slots[1]) = (slots[1], slots[10]);
+        Ack(second);
         Input([], At(10), ButtonState.Pressed);
         Input([], At(1), ButtonState.Released);
-        ExpectMove(10, 1);
+        int third = ExpectMove(10, 1);
         (slots[10], slots[1]) = (slots[1], slots[10]);
+        Ack(third);
+        Click(10);
+        Click(30);
+        int rejected = ExpectMove(10, 30);
+        if (inventory.Own.Slots[30]?.ItemId != "test:a")
+            throw new Exception("Equipment move was not predicted");
+        Click(1);
+        Click(11);
+        int afterRejected = ExpectMove(1, 11);
+        Ack(rejected);
+        if (inventory.Own.Slots[30] != null || inventory.Own.Slots[10]?.ItemId != "test:a" ||
+            inventory.Own.Slots[11]?.ItemId != "test:b")
+            throw new Exception("Rejected move was not corrected while retaining the later move");
+        (slots[1], slots[11]) = (slots[11], slots[1]);
+        Ack(afterRejected);
+        (slots[1], slots[11]) = (slots[11], slots[1]);
         State();
         Click(10);
         Click(30);
-        ExpectMove(10, 30);
-        State(); // A rejected server operation leaves the authoritative slots unchanged.
+        int rejectedChain = ExpectMove(10, 30);
+        Click(30);
+        Click(12);
+        int dependent = ExpectMove(30, 12);
+        Ack(rejectedChain);
+        if (inventory.Own.Slots[10]?.ItemId != "test:a" || inventory.Own.Slots[12] != null)
+            throw new Exception("A dependent move was replayed against the wrong items after rejection");
+        Ack(dependent);
+        Click(10);
+        Click(12);
+        int delayed = ExpectMove(10, 12);
+        inventory.Process(new NetworkPacket(InventoryProtocol.PredictedOperationCode, [1, 2, 3]));
+        if (inventory.Own.Slots[12]?.ItemId != "test:a")
+            throw new Exception("Invalid response changed a pending prediction");
+        inventory.Update(new GameTime(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10)));
+        if (inventory.Own.Slots[10]?.ItemId != "test:a" || inventory.Own.Slots[12] != null)
+            throw new Exception("Unconfirmed move was not rolled back after timeout");
+        Click(10);
+        Click(11);
+        if (peer.Available != 0) throw new Exception("Inventory accepted moves while awaiting a timed-out response");
+        (slots[10], slots[12]) = (slots[12], slots[10]);
+        Ack(delayed);
+        if (inventory.Own.Slots[12]?.ItemId != "test:a")
+            throw new Exception("Late acknowledgement did not restore the authoritative inventory");
         Click(1);
         slots[1] = new("test:changed", 1);
         State();

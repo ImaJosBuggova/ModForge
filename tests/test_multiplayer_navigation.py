@@ -84,6 +84,9 @@ sealed class ExitCheck(ModForge.Client.ModForge game, TcpListener listener) : Ga
         Click(368, 390);
         if (GameSettings.Current.TextureQuality != TextureQualityLevel.Medium)
             throw new Exception("Texture quality selector did not change");
+        Click(547, 450);
+        if (GameSettings.Current.AmbientOcclusion)
+            throw new Exception("Ambient occlusion checkbox did not change");
         GameSettings.Current.RenderDistance = 2;
         Click(535, 208);
         if (GameSettings.Current.RenderDistance != 3) throw new Exception("Render distance did not increase");
@@ -97,7 +100,7 @@ sealed class ExitCheck(ModForge.Client.ModForge game, TcpListener listener) : Ga
         if (GameSettings.Current.RenderDistance != 2) throw new Exception("Reset did not restore render distance");
         if (!GameSettings.Current.VSync || !game.IsFixedTimeStep) throw new Exception("Reset did not restore VSync");
         if (GameSettings.Current.ShadowQuality != ShadowQualityLevel.High ||
-            GameSettings.Current.TextureQuality != TextureQualityLevel.High)
+            GameSettings.Current.TextureQuality != TextureQualityLevel.High || !GameSettings.Current.AmbientOcclusion)
             throw new Exception("Reset did not restore graphics quality");
         Client.Connect("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port, "Tester");
         using var secondPeer = listener.AcceptTcpClient();

@@ -16,6 +16,10 @@ public class BaseWorldGen : WorldGen
     private const string Snow = "BaseMod.Client.SnowBlock";
     private const string Log = "BaseMod.Client.LogBlock";
     private const string Leaves = "BaseMod.Client.LeavesBlock";
+    private const string BirchLog = "BaseMod.Client.BirchLogBlock";
+    private const string BirchLeaves = "BaseMod.Client.BirchLeavesBlock";
+    private const string SpruceLog = "BaseMod.Client.SpruceLogBlock";
+    private const string SpruceLeaves = "BaseMod.Client.SpruceLeavesBlock";
     private const string Water = "BaseMod.Client.WaterBlock";
     private const int SeaLevel = -3;
     private const int TreeCellSize = 10;
@@ -46,12 +50,12 @@ public class BaseWorldGen : WorldGen
             bool aboveTerrain = true;
             for (int x = 1; x <= size && aboveTerrain; x++)
             for (int z = 1; z <= size; z++)
-                if (heights[x, z] >= bottom) { aboveTerrain = false; break; }
+                if (heights[x, z] >= bottom - 1) { aboveTerrain = false; break; }
             if (aboveTerrain) return blocks;
         }
 
         bool IsSolid(int x, int y, int z) => y <= HeightAt(x, z) ||
-            (trees.TryGetValue((x, y, z), out var tree) && tree != Leaves);
+            (trees.TryGetValue((x, y, z), out var tree) && !IsLeaves(tree));
         bool IsSurface(int x, int y, int z) =>
             !IsSolid(x, y + 1, z) || !IsSolid(x - 1, y, z) || !IsSolid(x + 1, y, z) ||
             !IsSolid(x, y, z - 1) || !IsSolid(x, y, z + 1);
@@ -85,6 +89,26 @@ public class BaseWorldGen : WorldGen
                     X = (byte)x, Y = (byte)(worldY - bottom), Z = (byte)z,
                     Type = Water, Surface = true, Opaque = false
                 });
+            int plantY = height + 1;
+            if (height >= SeaLevel && plantY >= bottom && plantY < bottom + size &&
+                biome is Biome.Plains or Biome.Forest &&
+                (double)worldX * worldX + (double)worldZ * worldZ >= 9 &&
+                !trees.ContainsKey((worldX, plantY, worldZ)))
+            {
+                uint hash = TreeHash(worldX + 1987, worldZ - 4171);
+                uint chance = hash % 100;
+                if (chance < (biome == Biome.Plains ? 24u : 14u))
+                {
+                    string plant = chance < 3 ? ((hash >> 8) % 3) switch
+                    {
+                        0 => "BaseMod.Client.DandelionBlock",
+                        1 => "BaseMod.Client.PoppyBlock",
+                        _ => "BaseMod.Client.CornflowerBlock"
+                    } : "BaseMod.Client.ShortGrassBlock";
+                    blocks.Add(new Block { X = (byte)x, Y = (byte)(plantY - bottom), Z = (byte)z,
+                        Type = plant, Surface = true, Opaque = false });
+                }
+            }
         }
 
         foreach (var (position, type) in trees)
@@ -95,7 +119,7 @@ public class BaseWorldGen : WorldGen
             blocks.Add(new Block
             {
                 X = (byte)(x - left), Y = (byte)(y - bottom), Z = (byte)(z - back),
-                Type = type, Surface = type == Leaves || IsSurface(x, y, z), Opaque = type != Leaves
+                Type = type, Surface = IsLeaves(type) || IsSurface(x, y, z), Opaque = !IsLeaves(type)
             });
         }
 
@@ -103,6 +127,8 @@ public class BaseWorldGen : WorldGen
     }
 
     public override (int x, int y, int z) GetSpawnPosition() => (0, 1, 0);
+
+    private static bool IsLeaves(string type) => type is Leaves or BirchLeaves or SpruceLeaves;
 
     private static Dictionary<(int x, int y, int z), string> TreeBlocks(
         int minX, int maxX, int minZ, int maxZ, int minY, long maxY)
@@ -124,18 +150,24 @@ public class BaseWorldGen : WorldGen
             int ground = Height(x, z);
             if (ground < SeaLevel) continue;
             int trunkHeight = 4 + (int)((hash >> 19) & 1);
+            var (log, leaves) = ((hash >> 23) % 3) switch
+            {
+                0 => (Log, Leaves),
+                1 => (BirchLog, BirchLeaves),
+                _ => (SpruceLog, SpruceLeaves)
+            };
             if ((long)ground + trunkHeight + 1 < minY || (long)ground + 1 > maxY) continue;
             for (int y = ground + 1; y <= ground + trunkHeight; y++)
-                blocks.Add((x, y, z), Log);
+                blocks.Add((x, y, z), log);
             for (int dy = -2; dy <= 1; dy++)
             for (int dx = -CrownRadius; dx <= CrownRadius; dx++)
             for (int dz = -CrownRadius; dz <= CrownRadius; dz++)
             {
-                int radius = dy == 1 ? 1 : CrownRadius;
+                int radius = dy == 1 || (log == SpruceLog && dy == 0) ? 1 : CrownRadius;
                 if (Math.Abs(dx) > radius || Math.Abs(dz) > radius) continue;
                 int leafX = x + dx, leafY = ground + trunkHeight + dy, leafZ = z + dz;
                 if (leafY > SeaLevel && leafY > Height(leafX, leafZ))
-                    blocks.TryAdd((leafX, leafY, leafZ), Leaves);
+                    blocks.TryAdd((leafX, leafY, leafZ), leaves);
             }
         }
         return blocks;

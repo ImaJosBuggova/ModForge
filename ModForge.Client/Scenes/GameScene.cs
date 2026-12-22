@@ -18,6 +18,7 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
 {
     public PlayerEntity Player { get; private set; }
     public PlayerHUD PlayerHUD { get; private set; }
+    internal DebugOverlay DebugOverlay { get; private set; }
     public InputManager InputManager { get; private set; } = new InputManager(modForge);
     private GameMenu gameMenu;
     public GameChat Chat { get; private set; }
@@ -30,6 +31,7 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
     private ArrowEffects arrowEffects;
     private int nextShotId;
     public BlockInteractionController.BlockPredictions BlockPredictions { get; private set; }
+    private FluidPrediction fluidPrediction;
     public PlayerVisualFeedback VisualFeedback { get; } = new();
     public EntityManager Entities { get; private set; }
     private int sentRenderDistance;
@@ -48,12 +50,13 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
     private readonly Dictionary<(int x, int y, int z), Chunk> chunks = new();
     private readonly HashSet<(int x, int y, int z)> requestedChunks = new();
     private readonly HashSet<(int x, int y, int z)> loadedChunks = new();
-    private readonly Dictionary<(int x, int y, int z), double> inFlightChunks = new();
     private readonly Queue<(int x, int y, int z)> textureRefreshChunks = new();
-    private Queue<(int x, int y, int z)> pendingChunks = new();
-    private const int MaxInFlightChunks = 8;
-    private const double ChunkRequestTimeout = 15;
     private double chunkClock;
+    private double areaLastProgress;
+    private int areaRequestId;
+    private bool areaRequestPending;
+    private bool areaNeedsRequest;
+    private bool initialAreaRequested;
     private double miningTimer;
     private int currentRenderDistance;
     private (int x, int y, int z)? currentChunk;
@@ -66,6 +69,7 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
         skyRenderer = new SkyRenderer(GraphicsDevice);
         SunShadows = new SunShadowRenderer(GraphicsDevice);
         GameSettings.TextureQualityChanged += OnTextureQualityChanged;
+        GameSettings.AmbientOcclusionChanged += OnAmbientOcclusionChanged;
         ChunkEffect = new BasicEffect(GraphicsDevice) { TextureEnabled = true, VertexColorEnabled = true, LightingEnabled = false };
         CutoutEffect = new AlphaTestEffect(GraphicsDevice) { VertexColorEnabled = true, AlphaFunction = CompareFunction.Greater, ReferenceAlpha = 128 };
         Player = new PlayerEntity(this) { Position = new Vector3(0, 1, 0) };
@@ -73,6 +77,7 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
         ItemRenderer.WarmIcons();
         Inventory = new InventoryController(this);
         BlockPredictions = new BlockInteractionController.BlockPredictions(this);
+        fluidPrediction = new FluidPrediction(this);
         Add(Inventory);
         SleepingPlayers = new SleepingPlayerManager(this) { RequestInspect = Inventory.RequestInspect };
         Entities = new EntityManager(this);
@@ -81,6 +86,8 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
         Game.Components.Add(InputManager);
         Add(Player);
         Game.Components.Add(PlayerHUD);
+        DebugOverlay = new DebugOverlay(this) { DrawOrder = 4 };
+        Game.Components.Add(DebugOverlay);
         Add(new TransparentChunkRenderer(this));
         WeatherRenderer = new WeatherRenderer(this, Camera, Weather);
         ModLoader.RegisterWeatherEffects(WeatherRenderer);
@@ -105,8 +112,10 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
         WorldTime.Update(gameTime.ElapsedGameTime.TotalSeconds);
         VisualFeedback.Update((float)gameTime.ElapsedGameTime.TotalSeconds);
         BlockPredictions.Update(gameTime.ElapsedGameTime.TotalSeconds);
+        fluidPrediction.Update(gameTime.ElapsedGameTime.TotalSeconds);
         while (Client.TryReceive(out var packet))
         {
+            if (DebugOverlay.Process(packet)) continue;
             if (WorldTime.Process(packet)) continue;
             if (Weather.Process(packet)) continue;
             if (arrowEffects.Process(packet)) continue;
@@ -118,24 +127,43 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
                 Chat.AddMessage(System.Text.Encoding.UTF8.GetString(packet.Data));
             else if (packet.Code == 1)
             {
-                var data = packet.AsType<ChunkData>();
-                var key = (data.X, data.Y, data.Z);
-                inFlightChunks.Remove(key);
-                if (requestedChunks.Contains(key) && !chunks.ContainsKey(key))
-                {
-                    var chunk = new Chunk(this, packet.Data);
-                    chunks.Add(key, chunk);
-                    if (chunk.IsReady)
-                    {
-                        AddLocal(chunk);
-                        chunk.Update(gameTime);
-                    }
-                    else Add(chunk);
-                    loadedChunks.Add(key);
-                }
-                else if (!requestedChunks.Contains(key))
-                    Client.TrySend(new(BlockInteractionProtocol.UnloadCode, new ChunkRequestData { X = key.X, Y = key.Y, Z = key.Z }.Serialize()));
+                AcceptChunk(packet.AsType<ChunkData>(), gameTime);
             }
+            else if (packet.Code == ChunkBatchProtocol.ResponseCode)
+            {
+                if (!ChunkBatchProtocol.TryReadResponse(packet.Data, out var snapshots))
+                {
+                    Console.Error.WriteLine("Invalid chunk batch response.");
+                    continue;
+                }
+                foreach (var snapshot in snapshots)
+                {
+                    var data = new ChunkData();
+                    data.Deserialize(snapshot);
+                    AcceptChunk(data, gameTime);
+                }
+            }
+            else if (packet.Code == ChunkBatchProtocol.EmptyChunksCode)
+            {
+                if (!ChunkBatchProtocol.TryReadEmptyChunks(packet.Data, out var emptyChunks))
+                {
+                    Console.Error.WriteLine("Invalid empty chunk response.");
+                    continue;
+                }
+                foreach (var key in emptyChunks) AcceptEmptyChunk(key);
+            }
+            else if (packet.Code == ChunkBatchProtocol.AreaCode && packet.Data.Length == sizeof(int))
+            {
+                if (BinaryPrimitives.ReadInt32LittleEndian(packet.Data) == areaRequestId)
+                {
+                    areaRequestPending = false;
+                    areaNeedsRequest = requestedChunks.Any(key => !loadedChunks.Contains(key));
+                    areaLastProgress = chunkClock;
+                }
+            }
+            else if (packet.Code == ChunkBatchProtocol.AreaProgressCode && packet.Data.Length == sizeof(int) &&
+                     areaRequestPending && BinaryPrimitives.ReadInt32LittleEndian(packet.Data) == areaRequestId)
+                areaLastProgress = chunkClock;
             else if (packet.Code == 2)
             {
                 var state = packet.AsType<PlayerStateData>();
@@ -220,8 +248,44 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
 
     private void OnTextureQualityChanged(TextureQualityLevel quality)
     {
+        ItemRenderer?.RefreshTextureQuality();
+        QueueMeshRefresh();
+    }
+
+    private void OnAmbientOcclusionChanged() => QueueMeshRefresh();
+
+    private void QueueMeshRefresh()
+    {
         textureRefreshChunks.Clear();
         foreach (var key in chunks.Keys) textureRefreshChunks.Enqueue(key);
+    }
+
+    private void AcceptChunk(ChunkData data, GameTime gameTime)
+    {
+        var key = (data.X, data.Y, data.Z);
+        if (data.Blocks.Length == 0)
+        {
+            AcceptEmptyChunk(key);
+            return;
+        }
+        areaLastProgress = chunkClock;
+        if (requestedChunks.Contains(key) && !loadedChunks.Contains(key))
+        {
+            var chunk = new Chunk(this, data);
+            chunks.Add(key, chunk);
+            Add(chunk);
+            loadedChunks.Add(key);
+        }
+        else if (!requestedChunks.Contains(key))
+            Client.TrySend(new(BlockInteractionProtocol.UnloadCode, new ChunkRequestData { X = key.X, Y = key.Y, Z = key.Z }.Serialize()));
+    }
+
+    private void AcceptEmptyChunk((int x, int y, int z) key)
+    {
+        areaLastProgress = chunkClock;
+        if (requestedChunks.Contains(key)) loadedChunks.Add(key);
+        else Client.TrySend(new(BlockInteractionProtocol.UnloadCode,
+            new ChunkRequestData { X = key.x, Y = key.y, Z = key.z }.Serialize()));
     }
 
     internal void HandleCombatInput(bool hit, bool use)
@@ -234,12 +298,12 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
             var aimedPlayer = TargetPlayer(bow && hit ? CombatProtocol.BowRange : CombatProtocol.MeleeRange);
             if (BlockInteractionController.HandleInput(this, hit && !bow, use, aimedPlayer != null))
             {
-                if (hit) hand.Swing();
+                if (hit && !bow) hand.Swing();
                 return;
             }
             if (hit)
             {
-                hand.Swing();
+                if (!bow) hand.Swing();
                 if (bow && !Inventory.Own.Slots.Any(item => item?.ItemId == CombatProtocol.Arrow))
                     Chat.AddMessage("No arrows.");
                 else
@@ -279,8 +343,20 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
     internal void ApplyBlockUpdate(BlockInteractionUpdate update)
     {
         var key = ChunkPosition(new Vector3(update.X, update.Y, update.Z));
-        if (chunks.TryGetValue(key, out var chunk)) chunk.ApplyUpdate(update);
+        if (!chunks.TryGetValue(key, out var chunk))
+        {
+            if (update.Health <= 0 || !loadedChunks.Contains(key)) return;
+            chunk = new Chunk(this, new ChunkData
+                { X = key.x, Y = key.y, Z = key.z, Size = WorldSettings.ChunkSize });
+            chunks.Add(key, chunk);
+            AddLocal(chunk);
+            chunk.Update(new GameTime());
+        }
+        chunk.ApplyUpdate(update);
+        fluidPrediction?.Changed((update.X, update.Y, update.Z));
     }
+
+    internal void ConfirmFluidUpdate(BlockInteractionUpdate update) => fluidPrediction?.Confirm(update);
 
     internal global::ModForge.Client.Blocks.Block GetChunkBlock((int x, int y, int z) position)
     {
@@ -291,13 +367,14 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
     internal bool IsChunkInitialized((int x, int y, int z) position)
     {
         var key = ChunkPosition(new Vector3(position.x, position.y, position.z));
-        return chunks.TryGetValue(key, out var chunk) && chunk.IsInitialized;
+        return chunks.TryGetValue(key, out var chunk) ? chunk.IsInitialized : loadedChunks.Contains(key);
     }
 
     internal void ChunkContentsChanged(Chunk chunk)
     {
         var key = ChunkPosition(chunk.Octree.Bounds.Min);
         if (!chunks.TryGetValue(key, out var current) || !ReferenceEquals(chunk, current)) return;
+        if (chunk.IsInitialized) fluidPrediction?.Activate(chunk);
         for (int dx = -1; dx <= 1; dx++)
         for (int dy = -1; dy <= 1; dy++)
         for (int dz = -1; dz <= 1; dz++)
@@ -360,6 +437,7 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
         if (disposing)
         {
             GameSettings.TextureQualityChanged -= OnTextureQualityChanged;
+            GameSettings.AmbientOcclusionChanged -= OnAmbientOcclusionChanged;
             textureRefreshChunks.Clear();
             skyRenderer?.Dispose();
             SunShadows?.Dispose();
@@ -373,7 +451,7 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
     public bool IsChunkReady(Vector3 position)
     {
         var key = ChunkPosition(position);
-        return loadedChunks.Contains(key) && chunks.TryGetValue(key, out var chunk) && chunk.IsReady;
+        return loadedChunks.Contains(key) && (!chunks.TryGetValue(key, out var chunk) || chunk.IsReady);
     }
 
     public const int InitialChunkCount = 27;
@@ -387,13 +465,16 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
             for (int x = -1; x <= 1; x++)
             for (int y = -1; y <= 1; y++)
             for (int z = -1; z <= 1; z++)
-                if (chunks.TryGetValue((center.x + x, center.y + y, center.z + z), out var chunk) && chunk.IsReady)
+                if (IsChunkReady(new Vector3((center.x + x) * WorldSettings.ChunkSize,
+                    (center.y + y) * WorldSettings.ChunkSize, (center.z + z) * WorldSettings.ChunkSize)))
                     ready++;
             return ready;
         }
     }
 
-    private static (int x, int y, int z) ChunkPosition(Vector3 position) =>
+    internal (int received, int requested) DebugChunkCounts => (loadedChunks.Count, requestedChunks.Count);
+
+    internal static (int x, int y, int z) ChunkPosition(Vector3 position) =>
         ((int)Math.Floor(position.X / WorldSettings.ChunkSize),
          (int)Math.Floor(position.Y / WorldSettings.ChunkSize),
          (int)Math.Floor(position.Z / WorldSettings.ChunkSize));
@@ -410,63 +491,48 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
             Math.Abs((long)p.z - center.Item3) <= radius;
         if (currentChunk != center || currentRenderDistance != radius)
         {
+            if (IsLoading) initialAreaRequested = false;
             currentChunk = center;
             currentRenderDistance = radius;
             Camera.FarPlane = Math.Max(100f, (radius + 1) * WorldSettings.ChunkSize * MathF.Sqrt(3));
             Player.NetworkSync.SendTransform(position, Camera.Rotation);
-            foreach (var key in chunks.Keys.Where(key => !InRange(key)).ToArray())
+            foreach (var key in loadedChunks.Where(key => !InRange(key)).ToArray())
             {
                 Client.TrySend(new(BlockInteractionProtocol.UnloadCode, new ChunkRequestData { X = key.x, Y = key.y, Z = key.z }.Serialize()));
                 BlockPredictions.ForgetChunk(key);
-                ChunkContentsChanged(chunks[key]);
-                Remove(chunks[key]);
-                chunks.Remove(key);
+                fluidPrediction.ForgetChunk(key);
+                if (chunks.TryGetValue(key, out var chunk))
+                {
+                    ChunkContentsChanged(chunk);
+                    Remove(chunk);
+                    chunks.Remove(key);
+                }
             }
             requestedChunks.RemoveWhere(key => !InRange(key));
             loadedChunks.RemoveWhere(key => !InRange(key));
-            foreach (var key in inFlightChunks.Keys.Where(key => !InRange(key)).ToArray())
-                inFlightChunks.Remove(key);
-            foreach (var key in inFlightChunks.Keys.Where(InRange)) requestedChunks.Add(key);
-            var candidates = new List<(int x, int y, int z)>();
             for (int x = -radius; x <= radius; x++)
             for (int z = -radius; z <= radius; z++)
             for (int y = -radius; y <= radius; y++)
-            {
-                var key = (center.Item1 + x, center.Item2 + y, center.Item3 + z);
-                if (!requestedChunks.Contains(key)) candidates.Add(key);
-            }
-            pendingChunks = new Queue<(int x, int y, int z)>(candidates
-                .OrderBy(key => (long)(key.x - center.Item1) * (key.x - center.Item1) +
-                                (long)(key.y - center.Item2) * (key.y - center.Item2) +
-                                (long)(key.z - center.Item3) * (key.z - center.Item3))
-                .ThenBy(key => Math.Abs(key.y - center.Item2)));
+                requestedChunks.Add((center.Item1 + x, center.Item2 + y, center.Item3 + z));
+            areaNeedsRequest = true;
+            areaRequestPending = false;
+            areaLastProgress = chunkClock - 1;
         }
-        foreach (var key in inFlightChunks.Where(entry => chunkClock - entry.Value >= ChunkRequestTimeout)
-                     .Select(entry => entry.Key).ToArray())
+        if (areaRequestPending && chunkClock - areaLastProgress >= 120)
         {
-            inFlightChunks.Remove(key);
-            if (InRange(key) && !chunks.ContainsKey(key))
-            {
-                requestedChunks.Remove(key);
-                pendingChunks = new Queue<(int x, int y, int z)>(new[] { key }.Concat(pendingChunks));
-            }
+            Console.Error.WriteLine("Chunk area request timed out; retrying.");
+            areaRequestPending = false;
+            areaNeedsRequest = true;
         }
-        while (inFlightChunks.Count < MaxInFlightChunks && pendingChunks.Count > 0)
+        if (areaNeedsRequest && !areaRequestPending && chunkClock - areaLastProgress >= 1)
         {
-            var next = pendingChunks.Peek();
-            if (IsLoading && (Math.Abs(next.x - center.x) > 1 || Math.Abs(next.y - center.y) > 1 ||
-                              Math.Abs(next.z - center.z) > 1))
-                break;
-            var key = pendingChunks.Dequeue();
-            if (!InRange(key) || !requestedChunks.Add(key)) continue;
-            if (Client.TrySend(new(1, new ChunkRequestData { X = key.x, Y = key.y, Z = key.z }.Serialize())))
-                inFlightChunks[key] = chunkClock;
-            else
-            {
-                requestedChunks.Remove(key);
-                pendingChunks = new Queue<(int x, int y, int z)>(new[] { key }.Concat(pendingChunks));
-                break;
-            }
+            int id = unchecked(++areaRequestId);
+            int requestRadius = IsLoading && !initialAreaRequested ? WorldSettings.MinRenderDistance : radius;
+            areaRequestPending = Client.TrySend(new(ChunkBatchProtocol.AreaCode,
+                ChunkBatchProtocol.WriteAreaRequest(id, center.x, center.y, center.z, requestRadius)));
+            if (areaRequestPending) initialAreaRequested = true;
+            areaNeedsRequest = !areaRequestPending;
+            areaLastProgress = chunkClock;
         }
     }
 }

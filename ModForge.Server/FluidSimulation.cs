@@ -160,22 +160,20 @@ public sealed class FluidSimulation(DbFactory dbFactory, BlockRegistry registry,
                 if (chunk == null) continue;
                 var local = Local(pos, key);
                 blocks.TryGetValue(local, out var current);
+                BlockDefinition? currentFluid = null;
                 if (current != null)
                 {
-                    if (!registry.TryGetFluid(current.Type, out _, out int currentLevel)) continue;
+                    if (!registry.TryGetFluid(current.Type, out currentFluid, out int currentLevel)) continue;
                     if (currentLevel == 0) { ExposeNeighbors(pos); continue; }
                 }
 
-                BlockDefinition? bestFluid = null;
-                int bestLevel = int.MaxValue;
+                var neighbors = new List<FluidNeighbor<BlockDefinition>>(5);
                 void Consider((int x, int y, int z) neighborPosition, bool downward)
                 {
                     if (!activeChunk(ChunkOf(neighborPosition))) return;
                     var neighbor = Find(neighborPosition);
                     if (neighbor == null || !registry.TryGetFluid(neighbor.Type, out var fluid, out int level)) return;
-                    int next = downward ? Math.Max(1, level) : level + 1;
-                    if (next <= fluid.FlowBlockTypes!.Count && next < bestLevel)
-                    { bestFluid = fluid; bestLevel = next; }
+                    neighbors.Add(new(fluid, level, fluid.FlowBlockTypes!.Count, downward));
                 }
 
                 Consider((pos.x, pos.y + 1, pos.z), true);
@@ -185,7 +183,9 @@ public sealed class FluidSimulation(DbFactory dbFactory, BlockRegistry registry,
                     var support = Find((sidePos.Item1, sidePos.Item2 - 1, sidePos.Item3));
                     if (support != null && registry.IsSolid(support.Type)) Consider(sidePos, false);
                 }
-                string? desired = bestFluid?.FlowBlockTypes![bestLevel - 1];
+                var best = FluidFlow.Evaluate(currentFluid, neighbors);
+                var bestFluid = best?.Fluid;
+                string? desired = best.HasValue ? bestFluid!.FlowBlockTypes![best.Value.Level - 1] : null;
                 if (current?.Type == desired) continue;
                 if (current != null)
                 {
