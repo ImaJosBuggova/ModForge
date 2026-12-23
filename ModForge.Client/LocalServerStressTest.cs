@@ -1,10 +1,7 @@
 using System;
-using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
-using System.Net.Sockets;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using ModForge.Core;
@@ -20,12 +17,14 @@ public sealed class LocalServerStressTest
     private int playerCount;
     private sealed class Bot
     {
-        public readonly TcpClient Client = new() { NoDelay = true };
-        public readonly TaskCompletionSource<PlayerTransformData> InitialTransform =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public readonly TaskCompletionSource<bool> ChunkReady =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public Task ReceiveTask = Task.CompletedTask;
+        public Bot(ClientConnection connection, int seed)
+        {
+            Connection = connection;
+            Seed = seed;
+        }
+
+        public ClientConnection Connection { get; }
+        public int Seed { get; }
         public bool CountedAsConnected;
     }
 
@@ -70,32 +69,29 @@ public sealed class LocalServerStressTest
         catch (ObjectDisposedException) { return; }
         lock (botsLock)
             foreach (var bot in bots)
-                bot.Client.Dispose();
+                bot.Connection.Dispose();
     }
 
     private async Task RunAsync(IPAddress address, int port, CancellationToken cancellationToken)
     {
         var workers = new List<Task>(playerCount);
         string runId = Guid.NewGuid().ToString("N")[..8];
+        long runSeed = Random.Shared.NextInt64();
         try
         {
             for (int index = 0; index < playerCount; index++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 await ThrowIfWorkerStoppedAsync(workers);
-                var bot = new Bot();
+                var connection = await ClientConnection.ConnectAsync(address.ToString(), port, $"Stress{runId}{index:D3}", cancellationToken);
+                var bot = new Bot(connection, unchecked((int)(runSeed + index * 7_919L)));
                 lock (botsLock) bots.Add(bot);
-                await bot.Client.ConnectAsync(address, port).WaitAsync(cancellationToken);
-                var stream = bot.Client.GetStream();
-                string username = $"Stress{runId}{index:D3}";
-                await SendPacketAsync(stream, 0, Encoding.UTF8.GetBytes(username), cancellationToken);
                 bot.CountedAsConnected = true;
                 Interlocked.Increment(ref connected);
-                bot.ReceiveTask = ReadPacketsAsync(bot, cancellationToken);
                 workers.Add(RunBotAsync(bot, index, cancellationToken));
 
                 if (index + 1 < playerCount)
-                    await Task.Delay(50, cancellationToken);
+                    await Task.Delay(500, cancellationToken);
             }
 
             Volatile.Write(ref phase, "Running");
@@ -121,7 +117,7 @@ public sealed class LocalServerStressTest
             {
                 foreach (var bot in bots)
                 {
-                    bot.Client.Dispose();
+                    bot.Connection.Dispose();
                     if (bot.CountedAsConnected)
                     {
                         bot.CountedAsConnected = false;
@@ -139,34 +135,63 @@ public sealed class LocalServerStressTest
 
     private async Task RunBotAsync(Bot bot, int index, CancellationToken cancellationToken)
     {
-        var initial = await bot.InitialTransform.Task.WaitAsync(TimeSpan.FromSeconds(15), cancellationToken);
+        var initial = (await ReceiveAsync(bot.Connection, packet => packet.Code == 5,
+            TimeSpan.FromSeconds(15), cancellationToken)).AsType<PlayerTransformData>();
         int chunkX = (int)Math.Floor(initial.PositionX / WorldSettings.ChunkSize);
         int chunkY = (int)Math.Floor(initial.PositionY / WorldSettings.ChunkSize);
         int chunkZ = (int)Math.Floor(initial.PositionZ / WorldSettings.ChunkSize);
         byte[] chunkRequest = ChunkBatchProtocol.WriteRequest(
             [new ChunkRequestData { X = chunkX, Y = chunkY, Z = chunkZ }]);
-        await SendPacketAsync(bot.Client.GetStream(), ChunkBatchProtocol.RequestCode, chunkRequest, cancellationToken);
-        await bot.ChunkReady.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+        Send(bot, ChunkBatchProtocol.RequestCode, chunkRequest, cancellationToken);
+        await ReceiveAsync(bot.Connection, packet => packet.Code == ChunkBatchProtocol.ResponseCode ||
+            packet.Code == ChunkBatchProtocol.EmptyChunksCode, TimeSpan.FromSeconds(30), cancellationToken);
         Interlocked.Increment(ref ready);
 
+        var rng = new Random(bot.Seed);
+        float step = 0.15f + (float)rng.NextDouble() * 0.30f; // 1.5-4.5 blocks/s at the 100 ms tick
+        (float targetX, float targetZ) = NewTarget(initial.PositionX, initial.PositionZ, rng);
+        int standing = 0;
         int tick = 0;
-        float phase = index * 0.17f;
         while (true)
         {
             await Task.Delay(TickMilliseconds, cancellationToken);
-            if (bot.ReceiveTask.IsCompleted)
-                await bot.ReceiveTask;
+            Drain(bot.Connection);
+            if (!bot.Connection.IsConnected)
+                throw new IOException("The server closed a stress-test connection.");
 
-            float angle = (tick * 0.08f + phase) % MathF.Tau;
+            if (standing > 0)
+            {
+                standing--;
+            }
+            else
+            {
+                float dx = targetX - initial.PositionX;
+                float dz = targetZ - initial.PositionZ;
+                float distance = MathF.Sqrt(dx * dx + dz * dz);
+                if (distance < 0.5f)
+                {
+                    (targetX, targetZ) = NewTarget(initial.PositionX, initial.PositionZ, rng);
+                }
+                else
+                {
+                    float advance = MathF.Min(distance, step);
+                    initial.PositionX += dx / distance * advance;
+                    initial.PositionZ += dz / distance * advance;
+                    initial.RotationY = (float)MathF.Atan2(dz, dx);
+                }
+                if (rng.NextDouble() < 0.05)
+                    standing = 1 + rng.Next(5);
+            }
+
             var transform = new PlayerTransformData
             {
-                PositionX = initial.PositionX + MathF.Cos(angle) * 0.25f,
+                PositionX = initial.PositionX,
                 PositionY = initial.PositionY,
-                PositionZ = initial.PositionZ + MathF.Sin(angle) * 0.25f,
+                PositionZ = initial.PositionZ,
                 RotationX = 0,
-                RotationY = angle
+                RotationY = initial.RotationY
             };
-            await SendPacketAsync(bot.Client.GetStream(), 2, transform.Serialize(), cancellationToken);
+            Send(bot, 2, transform.Serialize(), cancellationToken);
 
             if (tick % 20 == 0)
             {
@@ -174,8 +199,7 @@ public sealed class LocalServerStressTest
                     chunkX * WorldSettings.ChunkSize + WorldSettings.ChunkSize - 1,
                     chunkY * WorldSettings.ChunkSize + WorldSettings.ChunkSize - 1,
                     chunkZ * WorldSettings.ChunkSize + WorldSettings.ChunkSize - 1, 0, 0);
-                await SendPacketAsync(bot.Client.GetStream(), BlockInteractionProtocol.RequestCode,
-                    BlockInteractionProtocol.WriteRequest(request), cancellationToken);
+                Send(bot, BlockInteractionProtocol.RequestCode, BlockInteractionProtocol.WriteRequest(request), cancellationToken);
             }
 
             tick++;
@@ -192,67 +216,39 @@ public sealed class LocalServerStressTest
         }
     }
 
-    private static async Task ReadPacketsAsync(Bot bot, CancellationToken cancellationToken)
+    private static (float x, float z) NewTarget(float x, float z, Random rng)
     {
-        try
-        {
-            var stream = bot.Client.GetStream();
-            byte[] header = new byte[3];
-            while (await ReadExactAsync(stream, header, cancellationToken))
-            {
-                byte code = header[0];
-                int length = BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(1));
-                byte[] data = new byte[length];
-                if (!await ReadExactAsync(stream, data, cancellationToken)) break;
-
-                if (code == 5)
-                {
-                    var transform = new PlayerTransformData();
-                    transform.Deserialize(data);
-                    bot.InitialTransform.TrySetResult(transform);
-                }
-                else if (code == ChunkBatchProtocol.ResponseCode ||
-                         code == ChunkBatchProtocol.EmptyChunksCode)
-                    bot.ChunkReady.TrySetResult(true);
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
-        catch (Exception exception) when (exception is IOException or ObjectDisposedException or SocketException)
-        {
-            Console.Error.WriteLine($"Stress-test connection ended: {exception.Message}");
-            bot.InitialTransform.TrySetException(exception);
-            bot.ChunkReady.TrySetException(exception);
-        }
-        finally
-        {
-            var error = new IOException("The server closed a stress-test connection.");
-            bot.InitialTransform.TrySetException(error);
-            bot.ChunkReady.TrySetException(error);
-        }
+        float angle = (float)(rng.NextDouble() * MathF.Tau);
+        float radius = 2f + (float)rng.NextDouble() * 6f; // 2-8 blocks around the spawn
+        return (x + MathF.Cos(angle) * radius, z + MathF.Sin(angle) * radius);
     }
 
-    private static async Task<bool> ReadExactAsync(NetworkStream stream, byte[] buffer,
-        CancellationToken cancellationToken)
+    private static void Send(Bot bot, byte code, byte[] data, CancellationToken cancellationToken)
     {
-        int offset = 0;
-        while (offset < buffer.Length)
-        {
-            int read = await stream.ReadAsync(buffer.AsMemory(offset), cancellationToken);
-            if (read == 0) return false;
-            offset += read;
-        }
-        return true;
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!bot.Connection.TrySend(new NetworkPacket(code, data)))
+            throw new IOException("Failed to send a stress-test packet.");
     }
 
-    private static async Task SendPacketAsync(NetworkStream stream, byte code, byte[] data,
-        CancellationToken cancellationToken)
+    private static void Drain(ClientConnection connection)
     {
-        if (data.Length > ushort.MaxValue)
-            throw new ArgumentOutOfRangeException(nameof(data), "Packet data exceeds the protocol size limit.");
-        byte[] packet = new byte[3 + data.Length];
-        packet[0] = code;
-        BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(1), (ushort)data.Length);
-        data.CopyTo(packet, 3);
-        await stream.WriteAsync(packet, cancellationToken);
+        while (connection.TryReceive(out _)) { }
+    }
+
+    private static async Task<NetworkPacket> ReceiveAsync(ClientConnection connection,
+        Func<NetworkPacket, bool> match, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        DateTime deadline = DateTime.UtcNow + timeout;
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (connection.TryReceive(out var packet) && match(packet))
+                return packet;
+            if (!connection.IsConnected)
+                throw new IOException("The server closed a stress-test connection.");
+            if (DateTime.UtcNow >= deadline)
+                throw new TimeoutException("Timed out waiting for a stress-test packet.");
+            await Task.Delay(25, cancellationToken);
+        }
     }
 }
