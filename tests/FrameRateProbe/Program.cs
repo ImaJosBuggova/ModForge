@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
@@ -10,6 +12,46 @@ using ModForge.Client.Scenes;
 using ModForge.Client.World;
 using ModForge.Core;
 using ModForge.Core.Network;
+
+if (args[0] == "queue")
+{
+    using var listener = new TcpListener(IPAddress.Loopback, 0);
+    listener.Start();
+    using var connection = ClientConnection.Connect("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port, "QueueProbe");
+    using var peer = listener.AcceptTcpClient();
+    const int count = 220;
+    var send = Task.Run(() =>
+    {
+        for (int i = 0; i < count; i++)
+        {
+            var data = new byte[4096];
+            BinaryPrimitives.WriteInt32LittleEndian(data, i);
+            peer.GetStream().SendPacket(new NetworkPacket(77, data));
+        }
+    });
+    var queue = (ConcurrentQueue<NetworkPacket>)typeof(ClientConnection)
+        .GetField("packets", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(connection)!;
+    if (!SpinWait.SpinUntil(() => queue.Count == 128, 5000))
+        throw new Exception($"Receive queue did not reach its limit: {queue.Count}");
+    Thread.Sleep(200);
+    if (queue.Count != 128) throw new Exception("Receive queue exceeded its limit");
+    for (int i = 0; i < count; i++)
+    {
+        NetworkPacket? packet = null;
+        if (!SpinWait.SpinUntil(() => connection.TryReceive(out packet), 5000) ||
+            BinaryPrimitives.ReadInt32LittleEndian(packet!.Data) != i)
+            throw new Exception($"Queued packet {i} was lost or reordered");
+    }
+    send.GetAwaiter().GetResult();
+    for (int i = 0; i < 160; i++) peer.GetStream().SendPacket(new NetworkPacket(77, new byte[1024]));
+    if (!SpinWait.SpinUntil(() => queue.Count == 128, 5000))
+        throw new Exception("Receive queue did not fill before disconnect");
+    connection.Disconnect();
+    if (!queue.IsEmpty || connection.IsConnected)
+        throw new Exception("Disconnect did not clear the full receive queue");
+    Console.WriteLine("Bounded receive queue preserves packets and applies backpressure");
+    return;
+}
 
 if (args[0] == "gpu")
 {
@@ -52,6 +94,20 @@ else if (args[0] == "packet")
     game.Run();
     Client.Disconnect();
 }
+else if (args[0] == "streaming-stability")
+{
+    using var listener = new TcpListener(IPAddress.Loopback, 0);
+    listener.Start();
+    Client.Connect("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port, "StreamingProbe");
+    using var peer = listener.AcceptTcpClient();
+    peer.GetStream().ReadTimeout = 5000;
+    peer.GetStream().HandlePacket();
+    var scene = new GameScene(game);
+    game.Scene = scene;
+    game.Components.Add(new StreamingCheck(game, scene, peer));
+    game.Run();
+    Client.Disconnect();
+}
 else
 {
     GameSettings.Current.MaxClientUps = int.Parse(args[0]);
@@ -68,6 +124,49 @@ sealed class GpuCheck(ModForge.Client.ModForge game) : GameComponent(game)
         var renderer = (string)type.GetMethod("ActiveRenderer", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, null)!;
         if (renderer == "Unavailable") throw new Exception("OpenGL renderer unavailable");
         Console.WriteLine($"Active GPU: {renderer}");
+        game.Exit();
+    }
+}
+
+sealed class StreamingCheck(ModForge.Client.ModForge game, GameScene scene, TcpClient peer) : GameComponent(game)
+{
+    public override void Update(GameTime time)
+    {
+        GameSettings.Current.RenderDistance = WorldSettings.MinRenderDistance;
+        var type = typeof(GameScene);
+        var update = type.GetMethod("UpdateChunks", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var requested = (HashSet<(int x, int y, int z)>)type
+            .GetField("requestedChunks", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(scene)!;
+        var loaded = (HashSet<(int x, int y, int z)>)type
+            .GetField("loadedChunks", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(scene)!;
+        var idField = type.GetField("areaRequestId", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        scene.Player.Position = new Vector3(0.1f, 1, 1);
+        update.Invoke(scene, [1d]);
+        int id = (int)idField.GetValue(scene)!;
+        NetworkPacket packet;
+        do packet = peer.GetStream().HandlePacket() ?? throw new Exception("Missing area request");
+        while (packet.Code != ChunkBatchProtocol.AreaCode);
+        if (!ChunkBatchProtocol.TryReadAreaRequest(packet.Data, out int sentId, out _, out _, out _, out _) || sentId != id)
+            throw new Exception("Invalid initial area request");
+        peer.GetStream().SendPacket(new NetworkPacket(ChunkBatchProtocol.EmptyChunksCode,
+            ChunkBatchProtocol.WriteEmptyChunks(requested.ToArray())));
+        byte[] completion = new byte[4];
+        BinaryPrimitives.WriteInt32LittleEndian(completion, id);
+        peer.GetStream().SendPacket(new NetworkPacket(ChunkBatchProtocol.AreaCode, completion));
+        if (!SpinWait.SpinUntil(() =>
+        {
+            scene.Update(new GameTime());
+            return loaded.Count == requested.Count &&
+                !(bool)type.GetField("areaRequestPending", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(scene)!;
+        }, 5000)) throw new Exception("Area did not finish loading");
+        for (int i = 0; i < 240; i++)
+        {
+            scene.Player.Position = new Vector3(i % 2 == 0 ? -0.01f : 0.01f, 1, 1);
+            update.Invoke(scene, [1d]);
+        }
+        if ((int)idField.GetValue(scene)! != id || loaded.Count != requested.Count)
+            throw new Exception("Stationary boundary jitter triggered another area request");
+        Console.WriteLine("Stationary chunk boundary did not trigger a repeat request over 240 simulated seconds");
         game.Exit();
     }
 }
@@ -115,7 +214,25 @@ sealed class ShadowBenchmark(ModForge.Client.ModForge game, GameScene scene) : G
         double day = Draw(0.5);
         for (int i = 0; i < 500 && DirtyCount() > 0; i++) Draw(0.5);
         if (DirtyCount() != 0) throw new Exception("Offscreen shadow meshes never finished rebuilding");
+        for (int i = 0; i < 20; i++) Draw(i % 2 == 0 ? 0.255 : 0.745);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        long managedBefore = GC.GetTotalMemory(true);
+        using var process = Process.GetCurrentProcess();
+        process.Refresh();
+        long residentBefore = process.WorkingSet64;
+        for (int i = 0; i < 200; i++) Draw(i % 2 == 0 ? 0.255 : 0.745);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        long managedGrowth = GC.GetTotalMemory(true) - managedBefore;
+        process.Refresh();
+        long residentGrowth = process.WorkingSet64 - residentBefore;
+        if (managedGrowth > 8 * 1024 * 1024)
+            throw new Exception($"Managed memory grew by {managedGrowth} bytes during repeated sunrise/sunset frames");
         Console.WriteLine($"49 chunks shadow pass: night={night:F1}ms dawn={dawn:F1}ms day={day:F1}ms");
+        Console.WriteLine($"200 sunrise/sunset frames: managed delta={managedGrowth / 1024} KiB, RSS delta={residentGrowth / 1024} KiB");
         game.Exit();
     }
 }
@@ -241,6 +358,27 @@ sealed class DaylightCheck(ModForge.Client.ModForge game, GameScene scene) : Gam
         firstChunk.ApplyUpdate(top with { Type = "", Health = 0 });
         firstChunk.ApplyUpdate(underneath with { Type = "", Health = 0 });
         foreach (var mesh in meshes) flush.Invoke(mesh, null);
+        var refresh = typeof(GameScene).GetMethod("RefreshDirtyMeshes", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        for (int i = 0; i < 20; i++) refresh.Invoke(scene, null);
+        var invalidateChunk = typeof(Chunk).GetMethod("InvalidateLighting", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var invalidateNear = typeof(Chunk).GetMethod("InvalidateLightingNear", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        invalidateNear.Invoke(chunks[(1, 0, 0)], [new Vector3(17, 1, 1)]);
+        invalidateChunk.Invoke(firstChunk, null);
+        firstChunk.ApplyUpdate(new BlockInteractionUpdate(14, 2, 14, typeof(DaylightBlock).FullName!, 20));
+        var firstDirty = (HashSet<(int, int, int)>)dirtyField.GetValue(meshes[0])!;
+        if (!firstDirty.Contains((1, 0, 1))) throw new Exception("Changed section was not marked dirty");
+        refresh.Invoke(scene, null);
+        if (firstDirty.Contains((1, 0, 1)))
+            throw new Exception("Direct block change waited behind old lighting work");
+        foreach (var mesh in meshes) flush.Invoke(mesh, null);
+        for (int i = 0; i < 20; i++) refresh.Invoke(scene, null);
+        var centerMethod = typeof(GameScene).GetMethod("StreamingCenter", BindingFlags.Static | BindingFlags.NonPublic)!;
+        (int, int, int) Center(float x, (int, int, int)? current) =>
+            ((int, int, int))centerMethod.Invoke(null, [new Vector3(x, 1, 1), current])!;
+        if (Center(-0.01f, (0, 0, 0)) != (0, 0, 0) || Center(0.01f, (-1, 0, 0)) != (-1, 0, 0) ||
+            Center(-0.3f, (0, 0, 0)) != (-1, 0, 0) || Center(0.3f, (-1, 0, 0)) != (0, 0, 0) ||
+            Center(-32.5f, (0, 0, 0)) != (-3, 0, 0))
+            throw new Exception("Streaming center did not handle boundary jitter or movement");
         var dirty = meshes.Select(mesh => (HashSet<(int, int, int)>)dirtyField.GetValue(mesh)!).ToArray();
         scene.Update(new GameTime());
         if (dirty.Sum(set => set.Count) != 0)

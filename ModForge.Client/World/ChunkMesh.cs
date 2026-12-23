@@ -96,6 +96,8 @@ public sealed class ChunkMesh : IDisposable
     private readonly Dictionary<(int, int, int), Block> occupied = new();
     private readonly Dictionary<(int, int, int), List<(Texture2D texture, VertexBuffer buffer, int count, bool transparent)>> batches = new();
     private readonly HashSet<(int, int, int)> dirtySections = new();
+    private readonly HashSet<(int, int, int)> prioritySections = new();
+    private (int, int, int)? directlyChangedSection;
     private readonly Dictionary<Texture2D, IAnimatedChunkBatchedBlock> animatedTextures = new();
     private readonly HashSet<Texture2D> cutoutTextures = new();
     private readonly HashSet<(int, int, int)> sectionsWithLocalLight = new();
@@ -148,20 +150,23 @@ public sealed class ChunkMesh : IDisposable
             var (x, y, z) = Position(block);
             if (!changesNeighbors)
             {
-                dirtySections.Add(Section((x, y, z)));
+                MarkPriority(Section((x, y, z)));
                 return;
             }
+            MarkPriority(Section((x, y, z)));
             // Face corners sample a 3x3x3 neighborhood, including diagonals.
             for (int dx = -1; dx <= 1; dx++)
             for (int dy = -1; dy <= 1; dy++)
             for (int dz = -1; dz <= 1; dz++)
-                dirtySections.Add(Section((x + dx, y + dy, z + dz)));
+                MarkPriority(Section((x + dx, y + dy, z + dz)));
         }
-        Mark(removed);
-        Mark(added);
         if (removed != null) RemoveBlock(removed);
         if (added != null) AddBlock(added);
-        QueueRefresh(true);
+        Mark(removed);
+        Mark(added);
+        if (added != null || removed != null)
+            directlyChangedSection = Section(Position(added ?? removed));
+        QueueRefresh(true, true);
     }
 
     internal static bool ChangesNeighborGeometry(Block block) =>
@@ -171,23 +176,43 @@ public sealed class ChunkMesh : IDisposable
     {
         foreach (var section in dirtySections) RebuildSection(section);
         dirtySections.Clear();
+        prioritySections.Clear();
+        directlyChangedSection = null;
     }
 
-    internal bool FlushOneChange()
+    internal bool FlushOneChange(out bool hasPriority)
     {
+        hasPriority = false;
         if (dirtySections.Count == 0) return false;
-        using var sections = dirtySections.GetEnumerator();
-        sections.MoveNext();
-        var section = sections.Current;
-        dirtySections.Remove(section);
+        (int, int, int) section;
+        if (directlyChangedSection is { } direct && prioritySections.Contains(direct))
+            section = direct;
+        else
+        {
+            var candidates = prioritySections.Count > 0 ? prioritySections : dirtySections;
+            using var iterator = candidates.GetEnumerator();
+            iterator.MoveNext();
+            section = iterator.Current;
+        }
         RebuildSection(section);
+        dirtySections.Remove(section);
+        prioritySections.Remove(section);
+        if (directlyChangedSection == section) directlyChangedSection = null;
+        hasPriority = prioritySections.Count > 0;
         return dirtySections.Count > 0;
     }
 
-    private void QueueRefresh(bool priority = false)
+    private void MarkPriority((int, int, int) section)
+    {
+        if (!sections.ContainsKey(section) && !batches.ContainsKey(section)) return;
+        dirtySections.Add(section);
+        prioritySections.Add(section);
+    }
+
+    private void QueueRefresh(bool priority = false, bool directlyChanged = false)
     {
         if (dirtySections.Count > 0 && chunk.Parent is GameScene scene)
-            scene.QueueDirtyMesh(chunk, priority);
+            scene.QueueDirtyMesh(chunk, priority, directlyChanged);
     }
 
     internal void InvalidateBoundary(int dx, int dy, int dz)
@@ -205,15 +230,25 @@ public sealed class ChunkMesh : IDisposable
     internal void InvalidatePosition((int x, int y, int z) position)
     {
         lightCache.Clear();
-        dirtySections.Add(Section(position));
+        MarkPriority(Section(position));
         QueueRefresh(true);
     }
 
-    internal void InvalidateLighting()
+    internal void InvalidateLighting(Vector3? priorityPosition = null)
     {
         lightCache.Clear();
         foreach (var section in sections.Keys) dirtySections.Add(section);
-        QueueRefresh();
+        if (priorityPosition is { } position)
+        {
+            foreach (var section in sections.Keys)
+            {
+                var min = chunk.Octree.Bounds.Min + new Vector3(section.Item1, section.Item2, section.Item3) * SectionSize;
+                var max = min + new Vector3(SectionSize);
+                if (Vector3.DistanceSquared(position, Vector3.Clamp(position, min, max)) <= 16 * 16)
+                    prioritySections.Add(section);
+            }
+        }
+        QueueRefresh(prioritySections.Count > 0);
     }
 
     internal IEnumerable<(int, int, int)> LightingSections => sections.Keys;

@@ -61,6 +61,8 @@ SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy dotnet run --project tests/Frame
 SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy dotnet run --project tests/FrameRateProbe/FrameRateProbe.csproj -p:BuildBaseMods=false -p:BuildLocalServer=false -- packet
 SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy dotnet run --project tests/FrameRateProbe/FrameRateProbe.csproj -p:BuildBaseMods=false -p:BuildLocalServer=false -- daylight
 SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy dotnet run --project tests/FrameRateProbe/FrameRateProbe.csproj -p:BuildBaseMods=false -p:BuildLocalServer=false -- shadow-benchmark
+SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy dotnet run --project tests/FrameRateProbe/FrameRateProbe.csproj -p:BuildBaseMods=false -p:BuildLocalServer=false -- queue
+SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy dotnet run --project tests/FrameRateProbe/FrameRateProbe.csproj -p:BuildBaseMods=false -p:BuildLocalServer=false -- streaming-stability
 ```
 
 `ChunkUpdateProbe/` provjerava ažuriranje oktalnog stabla i grupiranje obnova

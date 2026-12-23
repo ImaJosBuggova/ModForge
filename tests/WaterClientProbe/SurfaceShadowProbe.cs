@@ -238,6 +238,8 @@ static class SurfaceShadowProbe
             var renderMap = renderer.GetType().GetMethod("Render")!;
             Color[] Render(float sunTime, bool enabled)
             {
+                var mesh = typeof(Chunk).GetField("mesh", Private)!.GetValue(chunk)!;
+                typeof(ChunkMesh).GetMethod("FlushChanges", Private)!.Invoke(mesh, null);
                 GameSettings.Current.SunShadows = enabled;
                 renderMap.Invoke(renderer, [chunks.Values, scene.Camera, sunTime, time]);
                 // Rebind so consecutive renders do not reuse the previous depth buffer.

@@ -33,9 +33,14 @@ public class Chunk : GameObject
     internal void InvalidateBoundary(int dx, int dy, int dz) => mesh?.InvalidateBoundary(dx, dy, dz);
     internal void InvalidatePosition((int x, int y, int z) position) => mesh?.InvalidatePosition(position);
     internal void InvalidateLighting() => mesh?.InvalidateLighting();
+    internal void InvalidateLightingNear(Vector3 position) => mesh?.InvalidateLighting(position);
     internal IEnumerable<(int, int, int)> LightingSections => mesh?.LightingSections ?? [];
     internal void InvalidateLightingSection((int, int, int) section) => mesh?.InvalidateLightingSection(section);
-    internal bool FlushOneMeshChange() => mesh?.FlushOneChange() ?? false;
+    internal bool FlushOneMeshChange(out bool hasPriority)
+    {
+        hasPriority = false;
+        return mesh?.FlushOneChange(out hasPriority) ?? false;
+    }
 
     public Chunk(GameObject parent, byte[] data) : this(parent, Deserialize(data)) { }
 

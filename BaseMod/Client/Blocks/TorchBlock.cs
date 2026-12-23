@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
@@ -9,6 +10,15 @@ namespace BaseMod.Client;
 
 public abstract class TorchBase : TexturedBlock<TorchBase>, ICustomChunkBlock, IOrientedBlock, IParticleEmitter
 {
+    public Type PredictPlacementType(byte face) => face switch
+    {
+        0 => typeof(TorchWestBlock),
+        1 => typeof(TorchEastBlock),
+        3 => typeof(TorchBlock),
+        4 => typeof(TorchNorthBlock),
+        5 => typeof(TorchSouthBlock),
+        _ => null
+    };
     private float particleAccumulator;
     protected TorchBase(GameObject parent) : base(parent) => SetMaxHealth(1);
     protected virtual Vector3 WallOffset => Vector3.Zero;

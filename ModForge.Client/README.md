@@ -26,6 +26,11 @@ pošalje pri prijavi.
 Dnevna svjetlost mijenja se u shaderu bez ponovne izrade chunk meshova.
 Promijenjene mesh sekcije obnavljaju se postupno prije renderiranja; shadow pass
 ne obnavlja sve odjednom. Dok red traje, sjene se mogu kratko osvježavati.
+Promjene blokova i bliža rasvjeta imaju prednost pred starijim obnovama mesha;
+postavljanje baklje predviđa se lokalno i vraća ako ga server odbije.
+Primanje mrežnih paketa ograničeno je redom s povratnim pritiskom kako sporo
+renderiranje ne bi neograničeno gomilalo podatke. Male oscilacije oko granice
+chunka ne pokreću ponovno učitavanje.
 Rasvjeta terena koristi render distance: blizu igrača računa se po bloku, a
 dalje se uzorci dijele u sve većim grupama, do jednog uzorka po chunku na rubu
 dosega. Prijelazi LOD-a postupno osvježavaju mesh; udaljena rasvjeta je

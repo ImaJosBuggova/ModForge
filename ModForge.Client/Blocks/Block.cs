@@ -40,7 +40,11 @@ public interface ICustomChunkBlock
     IEnumerable<VertexPositionTexture> GetChunkVertices();
 }
 
-public interface IOrientedBlock;
+public interface IOrientedBlock
+{
+    /// <summary>Returns the locally predicted placement type, or null to wait for the server.</summary>
+    Type PredictPlacementType(byte face) => null;
+}
 
 public interface IFluidBlock
 {

@@ -60,11 +60,23 @@ static class ParticleProbe
             var torch = chunk.OfType<TorchWestBlock>().Single();
             if (torch.ParticlePosition.X <= torch.Position.X)
                 throw new Exception("Wall torch emitter offset was ignored");
+            Type?[] expected = [typeof(TorchWestBlock), typeof(TorchEastBlock), null, typeof(TorchBlock),
+                typeof(TorchNorthBlock), typeof(TorchSouthBlock)];
+            for (byte face = 0; face < expected.Length; face++)
+                if (torch.PredictPlacementType(face) != expected[face])
+                    throw new Exception($"Incorrect predicted torch orientation for face {face}");
             particles.Update(new GameTime(TimeSpan.FromSeconds(0.25), TimeSpan.FromSeconds(0.25)));
             if (particles.ParticleCount == 0) throw new Exception("Torch did not emit flame particles");
 
             int before = particles.ParticleCount;
             var predictions = scene.BlockPredictions;
+            predictions.Predict(899, (322, 1, 321), false, typeof(TorchEastBlock).FullName!, 1, 1);
+            var predictedTorch = chunk.OfType<TorchEastBlock>().Single();
+            if (predictedTorch.Health.Value != 1 || predictedTorch.MaxHealth != 1)
+                throw new Exception("Predicted torch health is incorrect");
+            predictions.Process(new NetworkPacket(BlockInteractionProtocol.PredictionResultCode,
+                BlockInteractionProtocol.WritePredictionResult(899, [new(322, 1, 321, "", 0)])));
+            if (chunk.OfType<TorchEastBlock>().Any()) throw new Exception("Rejected torch was not rolled back");
             predictions.Predict(900, (321, 1, 321), true, null, 20);
             int after = particles.ParticleCount;
             if (after != before + 24) throw new Exception("Predicted block break did not emit textured debris");

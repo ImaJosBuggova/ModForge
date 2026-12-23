@@ -47,14 +47,23 @@ public static class BlockInteractionController
         var offset = hit ? (0, 0, 0) : Offsets[face];
         var key = (request.X + offset.Item1, request.Y + offset.Item2, request.Z + offset.Item3);
         int damage = hit && item != null ? Math.Max(1, item.PredictMiningDamage(block)) : 1;
-        if (hit || item?.BlockType == null || !typeof(Blocks.IOrientedBlock).IsAssignableFrom(item.BlockType))
-            scene.BlockPredictions.Predict(id, key, hit, item?.BlockType?.FullName, damage);
+        int placementHealth = 20;
+        Type placementType = item?.BlockType;
+        if (!hit && placementType != null && typeof(Blocks.IOrientedBlock).IsAssignableFrom(placementType))
+        {
+            using var preview = (Blocks.Block)Activator.CreateInstance(placementType, scene);
+            placementType = ((Blocks.IOrientedBlock)preview).PredictPlacementType(face);
+            placementHealth = preview.MaxHealth;
+        }
+        if (hit || placementType != null)
+            scene.BlockPredictions.Predict(id, key, hit, placementType?.FullName, damage, placementHealth);
         return true;
     }
 
     public sealed class BlockPredictions(GameScene scene)
     {
-        private sealed record Pending(int Id, bool Mine, string Type, string ReplacedFluid, int Damage, double Started);
+        private sealed record Pending(int Id, bool Mine, string Type, string ReplacedFluid, int Damage,
+            int PlacementHealth, double Started);
         private sealed class State
         {
             public BlockInteractionUpdate Confirmed;
@@ -71,7 +80,7 @@ public static class BlockInteractionController
         internal bool HasPending((int x, int y, int z) key) => states.ContainsKey(key);
         public void MineSent() => lastMineTicks = Stopwatch.GetTimestamp();
 
-        public void Predict(int id, (int x, int y, int z) key, bool mine, string type, int damage)
+        public void Predict(int id, (int x, int y, int z) key, bool mine, string type, int damage, int placementHealth = 20)
         {
             if (!scene.IsChunkInitialized(key)) return;
             var block = scene.GetChunkBlock(key);
@@ -81,7 +90,8 @@ public static class BlockInteractionController
                 state = new State { Confirmed = Snapshot(key, block) };
                 states.Add(key, state);
             }
-            state.Pending.Add(new Pending(id, mine, type, block?.IsFluid == true ? block.GetType().FullName : null, damage, clock));
+            state.Pending.Add(new Pending(id, mine, type, block?.IsFluid == true ? block.GetType().FullName : null,
+                damage, placementHealth, clock));
             if (mine && block != null && block.Health.Value <= damage) EmitBreak(state, block);
             Render(key, state);
         }
@@ -169,7 +179,7 @@ public static class BlockInteractionController
                         value with { Health = value.Health - pending.Damage };
                 else if (!pending.Mine && pending.Type != null &&
                          (value.Health == 0 || (pending.ReplacedFluid != null && value.Type == pending.ReplacedFluid)))
-                    value = new(key.x, key.y, key.z, pending.Type, 20);
+                    value = new(key.x, key.y, key.z, pending.Type, pending.PlacementHealth);
             }
             scene.ApplyBlockUpdate(value);
         }

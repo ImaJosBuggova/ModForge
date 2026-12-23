@@ -60,8 +60,10 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
     private readonly HashSet<((int x, int y, int z) chunk, (int, int, int) section)> daylightPending = new();
     private readonly Queue<Chunk> dirtyMeshes = new();
     private readonly Queue<Chunk> priorityMeshes = new();
+    private readonly Queue<Chunk> changedMeshes = new();
     private readonly HashSet<Chunk> queuedMeshes = new();
     private readonly HashSet<Chunk> queuedPriorityMeshes = new();
+    private readonly HashSet<Chunk> queuedChangedMeshes = new();
     private double chunkClock;
     private double areaLastProgress;
     private int areaRequestId;
@@ -233,7 +235,6 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
                 Player.ResetPhysicsTimeline();
                 Camera.Rotation = new Quaternion(correction.Transform.RotationX, correction.Transform.RotationY, 0, 0);
                 Player.NetworkSync.Reset(Player.Position, Camera.Rotation);
-                currentChunk = null;
                 Client.TrySend(new(6, new PlayerIdData { Id = correction.Id }.Serialize()));
                 Console.WriteLine("Server corrected invalid movement.");
             }
@@ -429,9 +430,13 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
             if (daylightPending.Add((key, section))) daylightRefresh.Enqueue((key, section));
     }
 
-    internal void QueueDirtyMesh(Chunk chunk, bool priority)
+    internal void QueueDirtyMesh(Chunk chunk, bool priority, bool directlyChanged = false)
     {
-        if (priority)
+        if (directlyChanged)
+        {
+            if (queuedChangedMeshes.Add(chunk)) changedMeshes.Enqueue(chunk);
+        }
+        else if (priority)
         {
             if (queuedPriorityMeshes.Add(chunk)) priorityMeshes.Enqueue(chunk);
         }
@@ -445,14 +450,16 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
         for (int refreshed = 0, examined = 0; refreshed < 2 && examined < 64; examined++)
         {
             Chunk chunk;
-            if (priorityMeshes.TryDequeue(out chunk))
+            if (changedMeshes.TryDequeue(out chunk))
+                queuedChangedMeshes.Remove(chunk);
+            else if (priorityMeshes.TryDequeue(out chunk))
                 queuedPriorityMeshes.Remove(chunk);
             else if (dirtyMeshes.TryDequeue(out chunk))
                 queuedMeshes.Remove(chunk);
             else break;
             var key = ChunkPosition(chunk.Octree.Bounds.Min);
             if (!chunks.TryGetValue(key, out var current) || !ReferenceEquals(chunk, current)) continue;
-            if (chunk.FlushOneMeshChange()) QueueDirtyMesh(chunk, false);
+            if (chunk.FlushOneMeshChange(out bool hasPriority)) QueueDirtyMesh(chunk, hasPriority);
             refreshed++;
             if (Stopwatch.GetElapsedTime(start).TotalMilliseconds >= 4) break;
         }
@@ -489,7 +496,7 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
         if (added is IParticleEmitter addedEmitter) Particles?.AddEmitter(addedEmitter);
         if ((removed != null && (!removed.IsTransparent || removed.Light != null)) ||
             (added != null && (!added.IsTransparent || added.Light != null)))
-            InvalidateLighting(new Vector3(position.x, position.y, position.z));
+            InvalidateLighting(new Vector3(position.x, position.y, position.z), true);
         if (!ChunkMesh.ChangesNeighborGeometry(removed) && !ChunkMesh.ChangesNeighborGeometry(added)) return;
         for (int dx = -1; dx <= 1; dx++)
         for (int dy = -1; dy <= 1; dy++)
@@ -505,14 +512,19 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
 
     }
 
-    private void InvalidateLighting(Vector3 position)
+    private void InvalidateLighting(Vector3 position, bool prioritize = false)
     {
         var key = ChunkPosition(position);
         lighting?.InvalidateSky(key);
+        if (prioritize && chunks.TryGetValue(key, out var changed))
+            changed.InvalidateLightingNear(position);
         foreach (var (otherKey, other) in chunks)
             if (Math.Abs(otherKey.x - key.x) <= 1 && Math.Abs(otherKey.z - key.z) <= 1 &&
-                otherKey.y <= key.y + 1)
-                other.InvalidateLighting();
+                otherKey.y <= key.y + 1 && (!prioritize || otherKey != key))
+            {
+                if (prioritize) other.InvalidateLightingNear(position);
+                else other.InvalidateLighting();
+            }
     }
 
     private RemotePlayer TargetPlayer(float range)
@@ -558,8 +570,10 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
             daylightPending.Clear();
             dirtyMeshes.Clear();
             priorityMeshes.Clear();
+            changedMeshes.Clear();
             queuedMeshes.Clear();
             queuedPriorityMeshes.Clear();
+            queuedChangedMeshes.Clear();
             skyRenderer?.Dispose();
             SunShadows?.Dispose();
             ItemRenderer?.Dispose();
@@ -600,11 +614,23 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
          (int)Math.Floor(position.Y / WorldSettings.ChunkSize),
          (int)Math.Floor(position.Z / WorldSettings.ChunkSize));
 
+    private static (int x, int y, int z) StreamingCenter(Vector3 position, (int x, int y, int z)? current)
+    {
+        var next = ChunkPosition(position);
+        if (current is not { } previous) return next;
+        const float margin = 0.25f;
+        static int Axis(float value, int old, int next) =>
+            value >= old * WorldSettings.ChunkSize - margin &&
+            value < (old + 1f) * WorldSettings.ChunkSize + margin ? old : next;
+        return (Axis(position.X, previous.x, next.x), Axis(position.Y, previous.y, next.y),
+            Axis(position.Z, previous.z, next.z));
+    }
+
     private void UpdateChunks(double elapsedSeconds)
     {
         if (double.IsFinite(elapsedSeconds) && elapsedSeconds > 0) chunkClock += elapsedSeconds;
         var position = Player.Position;
-        var center = ChunkPosition(position);
+        var center = StreamingCenter(position, currentChunk);
         int newLightRadius = Math.Clamp(GameSettings.Current.RenderDistance, WorldSettings.MinRenderDistance, WorldSettings.MaxRenderDistance);
         if (lightCenter != center || lightRadius != newLightRadius)
         {

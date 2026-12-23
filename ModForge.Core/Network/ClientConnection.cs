@@ -15,8 +15,10 @@ namespace ModForge.Core.Network;
 /// </summary>
 public sealed class ClientConnection : IDisposable
 {
+    private const int MaxQueuedPackets = 128;
     private readonly object sync = new();
     private readonly ConcurrentQueue<NetworkPacket> packets = new();
+    private readonly SemaphoreSlim packetSlots = new(MaxQueuedPackets, MaxQueuedPackets);
     private readonly TcpClient socket;
     private readonly NetworkStream stream;
     private long receivedBytes;
@@ -139,7 +141,12 @@ public sealed class ClientConnection : IDisposable
         return true;
     }
 
-    public bool TryReceive(out NetworkPacket packet) => packets.TryDequeue(out packet);
+    public bool TryReceive(out NetworkPacket packet)
+    {
+        if (!packets.TryDequeue(out packet)) return false;
+        packetSlots.Release();
+        return true;
+    }
 
     /// <summary>Closes the connection, drops queued packets and raises <see cref="Disconnected"/> once.</summary>
     public void Disconnect()
@@ -184,8 +191,17 @@ public sealed class ClientConnection : IDisposable
                     break;
                 }
                 Interlocked.Add(ref receivedBytes, 3 + packet.Data.Length);
-                if (IsConnected)
+                while (!packetSlots.Wait(100))
+                    if (!IsConnected) return;
+                lock (sync)
+                {
+                    if (!connected)
+                    {
+                        packetSlots.Release();
+                        return;
+                    }
                     packets.Enqueue(packet);
+                }
             }
         }
         catch (Exception ex)
@@ -207,7 +223,7 @@ public sealed class ClientConnection : IDisposable
         {
             fire = connected;
             connected = false;
-            while (packets.TryDequeue(out _)) { }
+            while (packets.TryDequeue(out _)) packetSlots.Release();
         }
         socket.Close();
         return fire;
