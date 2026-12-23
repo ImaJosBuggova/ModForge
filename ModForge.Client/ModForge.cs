@@ -47,7 +47,8 @@ public class ModForge : Game, ICollection<GameObject>
         {
             PreferredBackBufferWidth = GameSettings.Current.ResolutionWidth,
             PreferredBackBufferHeight = GameSettings.Current.ResolutionHeight,
-            SynchronizeWithVerticalRetrace = GameSettings.Current.VSync
+            SynchronizeWithVerticalRetrace = GameSettings.Current.VSync,
+            PreferMultiSampling = false
         };
         Window.ClientSizeChanged += (_, _) =>
         {
@@ -77,19 +78,81 @@ public class ModForge : Game, ICollection<GameObject>
             graphicsManager.PreferredBackBufferWidth = settings.ResolutionWidth;
             graphicsManager.PreferredBackBufferHeight = settings.ResolutionHeight;
         }
+        graphicsManager.PreferMultiSampling = settings.AntiAliasingSamples > 0;
+        if (Scene is GameScene gameScene)
+            gameScene.RebuildChunkMeshesAfterDeviceReset = true;
         graphicsManager.ApplyChanges();
+        EnsureMultisampleCount(settings.AntiAliasingSamples);
         if (Scene != null) Scene.Camera.AspectRatio = GraphicsDevice.Viewport.AspectRatio;
+    }
+
+    public bool ApplyAntiAliasing(int samples)
+    {
+        var supported = GraphicsSelection.SupportedMultisampleCounts(GraphicsAdapter.DefaultAdapter);
+        if (!supported.Contains(samples)) return false;
+        int previous = GraphicsDevice.PresentationParameters.MultiSampleCount;
+        try
+        {
+            if (Scene is GameScene gameScene)
+                gameScene.RebuildChunkMeshesAfterDeviceReset = true;
+            graphicsManager.PreferMultiSampling = samples > 0;
+            graphicsManager.ApplyChanges();
+            if (!EnsureMultisampleCount(samples))
+                throw new InvalidOperationException("The graphics device did not apply the requested multisample count.");
+            GameSettings.Current.AntiAliasingSamples = samples;
+            GameSettings.Save();
+            return true;
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or ArgumentException or
+            NoSuitableGraphicsDeviceException or NotSupportedException)
+        {
+            Console.Error.WriteLine($"Could not apply anti-aliasing setting: {exception.Message}");
+            try
+            {
+                graphicsManager.PreferMultiSampling = previous > 0;
+                graphicsManager.ApplyChanges();
+                EnsureMultisampleCount(previous);
+            }
+            catch (Exception restoreException) when (restoreException is InvalidOperationException or ArgumentException or
+                NoSuitableGraphicsDeviceException or NotSupportedException)
+            {
+                Console.Error.WriteLine($"Could not restore anti-aliasing setting: {restoreException.Message}");
+            }
+            return false;
+        }
+    }
+
+    private bool EnsureMultisampleCount(int samples)
+    {
+        if (GraphicsDevice.PresentationParameters.MultiSampleCount == samples) return true;
+        var parameters = GraphicsDevice.PresentationParameters;
+        parameters.MultiSampleCount = samples;
+        if (Scene is GameScene gameScene)
+            gameScene.RebuildChunkMeshesAfterDeviceReset = true;
+        GraphicsDevice.Reset(parameters);
+        return GraphicsDevice.PresentationParameters.MultiSampleCount == samples;
     }
 
     public void ApplyVSync(bool enabled)
     {
+        int samples = GameSettings.Current.AntiAliasingSamples;
         graphicsManager.SynchronizeWithVerticalRetrace = enabled;
+        graphicsManager.PreferMultiSampling = samples > 0;
+        if (Scene is GameScene gameScene)
+            gameScene.RebuildChunkMeshesAfterDeviceReset = true;
         graphicsManager.ApplyChanges();
+        EnsureMultisampleCount(samples);
     }
 
     protected override void Initialize()
     {
         base.Initialize();
+        var supportedSamples = GraphicsSelection.SupportedMultisampleCounts(GraphicsAdapter.DefaultAdapter);
+        if (!supportedSamples.Contains(GameSettings.Current.AntiAliasingSamples))
+        {
+            GameSettings.Current.AntiAliasingSamples = 0;
+            GameSettings.Save();
+        }
         ApplyDisplaySettings();
 
         //GraphicsDevice.DepthStencilState = DepthStencilState.DepthRead;

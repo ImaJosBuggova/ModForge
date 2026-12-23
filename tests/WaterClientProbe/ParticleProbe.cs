@@ -57,6 +57,8 @@ static class ParticleProbe
             chunks.Add((20, 0, 20), chunk);
             scene.Add(chunk);
             chunk.Update(new GameTime());
+            typeof(Chunk).GetMethod("SetRanges", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(chunk, [true, true]);
             var torch = chunk.OfType<TorchWestBlock>().Single();
             if (torch.ParticlePosition.X <= torch.Position.X)
                 throw new Exception("Wall torch emitter offset was ignored");
@@ -65,6 +67,11 @@ static class ParticleProbe
             for (byte face = 0; face < expected.Length; face++)
                 if (torch.PredictPlacementType(face) != expected[face])
                     throw new Exception($"Incorrect predicted torch orientation for face {face}");
+            chunk.ApplyUpdate(new(320, 1, 321, typeof(TorchWestBlock).FullName!, 20, false));
+            chunk.ApplyUpdate(new(321, 1, 321, typeof(StoneBlock).FullName!, 20, false));
+            particles.Update(new GameTime(TimeSpan.FromSeconds(0.25), TimeSpan.FromSeconds(0.25)));
+            if (particles.ParticleCount != 0) throw new Exception("Depth-only chunk emitted particles");
+            chunk.ApplyUpdate(new(320, 1, 321, typeof(TorchWestBlock).FullName!, 20));
             particles.Update(new GameTime(TimeSpan.FromSeconds(0.25), TimeSpan.FromSeconds(0.25)));
             if (particles.ParticleCount == 0) throw new Exception("Torch did not emit flame particles");
 

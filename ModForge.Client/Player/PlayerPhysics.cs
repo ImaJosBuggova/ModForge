@@ -182,6 +182,8 @@ public class PlayerPhysics(Player player) : GameObject(player)
     private bool CollidesAt(Vector3 feet)
     {
         var bounds = new BoundingBox(feet + new Vector3(-0.3f, 0, -0.3f), feet + new Vector3(0.3f, 1.9f, 0.3f));
+        // Unloaded or still-instantiating chunks have no blocks yet; treat them as solid so the server does not reject the path.
+        if (!Scene.AreChunksReady(bounds)) return true;
         foreach (var chunk in Scene.ChunksIntersecting(bounds))
         {
             collisionCandidates.Clear();

@@ -44,6 +44,25 @@ sealed class ChunkCheck(ModForge.Client.ModForge game) : GameComponent(game)
                 deferred.OfType<ProbeBlock>().Single(block => block.Position == Vector3.Zero).Health.Value == 7,
                 "deferred chunk loading lost a pending update");
         }
+        BatchedProbeBlock.Faces.Clear();
+        using (var coarse = new Chunk(parent, new ChunkData
+        {
+            Size = 16, LodCellSize = 2,
+            TypeSet = [typeof(BatchedProbeBlock).FullName],
+            Blocks = [new BlockData { X = 0, Y = 0, Z = 0 }, new BlockData { X = 2, Y = 0, Z = 0 }]
+        }))
+        {
+            coarse.Update(time);
+            Check(BatchedProbeBlock.Faces.Count == 10, "coarse cells did not cull their shared face");
+            Check(!coarse.Octree.Raycast(new Ray(new Vector3(0.5f, 4, 0.5f), Vector3.Down), 10, out _, out _),
+                "coarse visual cells entered collision or raycast geometry");
+            var coarseQuery = new List<Block>();
+            coarse.Octree.Query(new BoundingBox(new Vector3(-1), new Vector3(4)), coarseQuery);
+            Check(coarseQuery.Count == 0, "coarse visual cells entered physics queries");
+            coarse.ApplyUpdate(new(0, 0, 0, "", 0));
+            Check(coarse.OfType<Block>().Count() == 2, "server block update corrupted a coarse snapshot");
+        }
+
         var data = new ChunkData
         {
             Size = 16,

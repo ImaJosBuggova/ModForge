@@ -13,6 +13,7 @@ using ModForge.Client.World;
 using ModForge.Core;
 using ModForge.Core.Network;
 
+WorldSettings.MinRenderDistance = 2;
 if (args[0] == "queue")
 {
     using var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -108,6 +109,14 @@ else if (args[0] == "streaming-stability")
     game.Run();
     Client.Disconnect();
 }
+else if (args[0] == "active-chunks")
+{
+    ModLoader.Mods.Add(typeof(DaylightBlock).Assembly);
+    var scene = new GameScene(game);
+    game.Scene = scene;
+    game.Components.Add(new ActiveChunkCheck(game, scene));
+    game.Run();
+}
 else
 {
     GameSettings.Current.MaxClientUps = int.Parse(args[0]);
@@ -124,6 +133,10 @@ sealed class GpuCheck(ModForge.Client.ModForge game) : GameComponent(game)
         var renderer = (string)type.GetMethod("ActiveRenderer", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, null)!;
         if (renderer == "Unavailable") throw new Exception("OpenGL renderer unavailable");
         Console.WriteLine($"Active GPU: {renderer}");
+        var memory = ((int usedKiB, int totalKiB)?)type.GetMethod("VideoMemory", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, null);
+        if (memory is { } value && (value.usedKiB < 0 || value.totalKiB <= 0 || value.usedKiB > value.totalKiB))
+            throw new Exception("Invalid video memory information");
+        Console.WriteLine(memory is { } vram ? $"GPU-wide VRAM: {vram.usedKiB}/{vram.totalKiB} KiB" : "GPU-wide VRAM: N/A");
         game.Exit();
     }
 }
@@ -133,6 +146,7 @@ sealed class StreamingCheck(ModForge.Client.ModForge game, GameScene scene, TcpC
     public override void Update(GameTime time)
     {
         GameSettings.Current.RenderDistance = WorldSettings.MinRenderDistance;
+        GameSettings.Current.UpdateDistance = WorldSettings.MinRenderDistance;
         var type = typeof(GameScene);
         var update = type.GetMethod("UpdateChunks", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var requested = (HashSet<(int x, int y, int z)>)type
@@ -148,11 +162,52 @@ sealed class StreamingCheck(ModForge.Client.ModForge game, GameScene scene, TcpC
         while (packet.Code != ChunkBatchProtocol.AreaCode);
         if (!ChunkBatchProtocol.TryReadAreaRequest(packet.Data, out int sentId, out _, out _, out _, out _) || sentId != id)
             throw new Exception("Invalid initial area request");
-        peer.GetStream().SendPacket(new NetworkPacket(ChunkBatchProtocol.EmptyChunksCode,
-            ChunkBatchProtocol.WriteEmptyChunks(requested.ToArray())));
-        byte[] completion = new byte[4];
-        BinaryPrimitives.WriteInt32LittleEndian(completion, id);
-        peer.GetStream().SendPacket(new NetworkPacket(ChunkBatchProtocol.AreaCode, completion));
+        peer.GetStream().SendPacket(new NetworkPacket(ChunkBatchProtocol.AreaCode,
+            ChunkBatchProtocol.WriteAreaResult(id, false)));
+        if (!SpinWait.SpinUntil(() =>
+        {
+            scene.Update(new GameTime());
+            return !(bool)type.GetField("areaRequestPending", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(scene)!;
+        }, 5000) || loaded.Count != 0)
+            throw new Exception("Failed area was treated as empty and ready");
+        update.Invoke(scene, [1d]);
+        int retryId = (int)idField.GetValue(scene)!;
+        do packet = peer.GetStream().HandlePacket() ?? throw new Exception("Missing area retry");
+        while (packet.Code != ChunkBatchProtocol.AreaCode);
+        if (retryId == id) throw new Exception("Failed area was not retried");
+        peer.GetStream().SendPacket(new NetworkPacket(BlockInteractionProtocol.UpdateCode,
+            BlockInteractionProtocol.WriteUpdate(new BlockInteractionUpdate(16, 1, 1, typeof(ModForge.Client.Blocks.BasicBlock).FullName!, 20))));
+        if (!SpinWait.SpinUntil(() =>
+        {
+            scene.Update(new GameTime());
+            return loaded.Contains((1, 0, 0));
+        }, 5000)) throw new Exception("Update to an empty chunk was lost before area completion");
+        peer.GetStream().SendPacket(new NetworkPacket(ChunkBatchProtocol.ResponseCode, [0]));
+        peer.GetStream().SendPacket(new NetworkPacket(ChunkBatchProtocol.AreaCode,
+            ChunkBatchProtocol.WriteAreaResult(retryId, true)));
+        if (!SpinWait.SpinUntil(() =>
+        {
+            scene.Update(new GameTime());
+            return !(bool)type.GetField("areaRequestPending", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(scene)!;
+        }, 5000) || loaded.Count != 1)
+            throw new Exception("Malformed snapshot was treated as an empty chunk");
+        update.Invoke(scene, [1d]);
+        if (loaded.Count != 0) throw new Exception("Resynchronization retained stale chunks");
+        retryId = (int)idField.GetValue(scene)!;
+        do packet = peer.GetStream().HandlePacket() ?? throw new Exception("Missing corrupt snapshot retry");
+        while (packet.Code != ChunkBatchProtocol.AreaCode);
+        if (!ChunkBatchProtocol.TryReadAreaRequest(packet.Data, out int retriedId, out _, out _, out _,
+            out _, out _, out bool resetSubscriptions) || retriedId != retryId || !resetSubscriptions)
+            throw new Exception("Malformed snapshot did not request fresh subscriptions");
+        peer.GetStream().SendPacket(new NetworkPacket(BlockInteractionProtocol.UpdateCode,
+            BlockInteractionProtocol.WriteUpdate(new BlockInteractionUpdate(16, 1, 1, typeof(ModForge.Client.Blocks.BasicBlock).FullName!, 20))));
+        if (!SpinWait.SpinUntil(() =>
+        {
+            scene.Update(new GameTime());
+            return loaded.Contains((1, 0, 0));
+        }, 5000)) throw new Exception("Update to an empty chunk was lost before area completion");
+        peer.GetStream().SendPacket(new NetworkPacket(ChunkBatchProtocol.AreaCode,
+            ChunkBatchProtocol.WriteAreaResult(retryId, true)));
         if (!SpinWait.SpinUntil(() =>
         {
             scene.Update(new GameTime());
@@ -164,11 +219,260 @@ sealed class StreamingCheck(ModForge.Client.ModForge game, GameScene scene, TcpC
             scene.Player.Position = new Vector3(i % 2 == 0 ? -0.01f : 0.01f, 1, 1);
             update.Invoke(scene, [1d]);
         }
-        if ((int)idField.GetValue(scene)! != id || loaded.Count != requested.Count)
+        if ((int)idField.GetValue(scene)! != retryId || loaded.Count != requested.Count)
             throw new Exception("Stationary boundary jitter triggered another area request");
         Console.WriteLine("Stationary chunk boundary did not trigger a repeat request over 240 simulated seconds");
         game.Exit();
     }
+}
+
+sealed class ActiveChunkCheck(ModForge.Client.ModForge game, GameScene scene) : GameComponent(game)
+{
+    public override void Update(GameTime time)
+    {
+        GameSettings.Current.RenderDistance = 2;
+        GameSettings.Current.UpdateDistance = 2;
+        var type = typeof(GameScene);
+        var update = type.GetMethod("UpdateChunks", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var chunks = (Dictionary<(int, int, int), Chunk>)type.GetField("chunks", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(scene)!;
+        var loaded = (HashSet<(int, int, int)>)type.GetField("loadedChunks", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(scene)!;
+        var updatingCount = type.GetProperty("DebugUpdatingChunks", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var drawingCount = type.GetProperty("DebugDrawingChunks", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var shadows = type.GetProperty("ShadowChunks", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        scene.Player.Position = new Vector3(16.5f, 1, 1);
+        update.Invoke(scene, [0d]);
+        var chunk = new Chunk(scene, new ChunkData { X = 3, Size = 16,
+            TypeSet = [typeof(DaylightBlock).FullName!, typeof(ActiveProbeBlock).FullName!],
+            Blocks = [new BlockData { X = 1, Y = 1, Z = 1 }, new BlockData { X = 2, Y = 1, Z = 1, T = 1 },
+                new BlockData { X = 4, Y = 1, Z = 1, T = 1 }] });
+        bool IsShadowCaster() => ((IEnumerable<Chunk>)shadows.GetValue(scene)!).Contains(chunk);
+        chunks.Add((3, 0, 0), chunk);
+        loaded.Add((3, 0, 0));
+        loaded.Add((3, 1, 0));
+        scene.Add(chunk);
+        chunk.Update(time);
+        if (!IsShadowCaster()) throw new Exception("Active chunk was not indexed for shadows");
+        var child = chunk.OfType<ActiveProbeBlock>().First();
+        var nested = new ActiveProbeBlock(child);
+        child.Add(nested);
+        typeof(Chunk).GetMethod("InvalidateLighting", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(chunk, null);
+        scene.Player.Position = new Vector3(0.5f, 1, 1);
+        update.Invoke(scene, [0d]);
+        if (chunks.ContainsKey((3, 0, 0)) || loaded.Contains((3, 0, 0)) || loaded.Contains((3, 1, 0)) ||
+            game.Components.Contains(chunk) || game.Components.Contains(child) || game.Components.Contains(nested) ||
+            IsShadowCaster() || (int)updatingCount.GetValue(scene)! != 0)
+            throw new Exception("Out-of-range chunks or their components were not unloaded");
+        foreach (var name in new[] { "dirtyMeshes", "priorityMeshes", "changedMeshes" })
+            if (((Queue<Chunk>)type.GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(scene)!).Contains(chunk))
+                throw new Exception("Unloaded chunk remains referenced by mesh queue");
+        scene.Player.Position = new Vector3(16.5f, 1, 1);
+        update.Invoke(scene, [0d]);
+        var requested = (HashSet<(int, int, int)>)type.GetField("requestedChunks", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(scene)!;
+        if (!requested.Contains((3, 0, 0)) || loaded.Contains((3, 0, 0)))
+            throw new Exception("Returning to an unloaded chunk did not request a fresh snapshot");
+        var accept = type.GetMethod("AcceptChunk", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        GameSettings.Current.RenderDistance = 3;
+        GameSettings.Current.UpdateDistance = 2;
+        scene.Player.Position = new Vector3(0.5f, 1, 1);
+        update.Invoke(scene, [0d]);
+        if (requested.Count != 343) throw new Exception("Loading radius should be the larger distance");
+        accept.Invoke(scene, [new ChunkData { X = 3, Size = 16,
+            TypeSet = [typeof(ActiveProbeBlock).FullName!], Blocks = [new BlockData { X = 1, Y = 1, Z = 1 }] }, time]);
+        var distant = chunks[(3, 0, 0)];
+        distant.Update(time);
+        accept.Invoke(scene, [new ChunkData { X = 3, Y = 3, Z = 3, Size = 16, LodCellSize = 16,
+            TypeSet = [typeof(DaylightBlock).FullName!], Blocks = [new BlockData()] }, time]);
+        var coarseKey = (3, 3, 3);
+        var coarse = chunks[coarseKey];
+        coarse.Update(time);
+        if ((byte)typeof(Chunk).GetProperty("LodCellSize", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(coarse)! != 16 ||
+            coarse.Octree.Raycast(new Ray(new Vector3(56, 70, 56), Vector3.Down), 30, out _, out _) ||
+            (int)updatingCount.GetValue(scene)! != 0)
+            throw new Exception("Coarse chunk was not visual-only");
+        var meshField = typeof(Chunk).GetField("mesh", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var oldMesh = meshField.GetValue(coarse)!;
+        var oldBatches = (System.Collections.IDictionary)typeof(ChunkMesh)
+            .GetField("batches", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(oldMesh)!;
+        var oldBuffers = oldBatches.Values.Cast<System.Collections.IEnumerable>().SelectMany(values => values.Cast<object>())
+            .Select(batch => (VertexBuffer)batch.GetType().GetField("Item2")!.GetValue(batch)!).ToArray();
+        if (oldBuffers.Length == 0) throw new Exception("Coarse mesh did not allocate GPU geometry");
+        accept.Invoke(scene, [new ChunkData { X = 3, Y = 3, Z = 3, Size = 16, LodCellSize = 2,
+            TypeSet = [typeof(DaylightBlock).FullName!], Blocks = [new BlockData()] }, time]);
+        var refined = chunks[coarseKey];
+        refined.Update(time);
+        if (ReferenceEquals(coarse, refined) ||
+            (byte)typeof(Chunk).GetProperty("LodCellSize", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(refined)! != 2 ||
+            oldBuffers.Any(buffer => !buffer.IsDisposed))
+            throw new Exception("Finer chunk snapshot did not replace/dispose the coarse mesh");
+        type.GetMethod("ApplyBlockUpdate", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(scene, [new BlockInteractionUpdate(56, 56, 56, "", 0)]);
+        if (refined.OfType<Block>().Count() != 1)
+            throw new Exception("Block update corrupted a coarse chunk");
+        scene.Remove(refined);
+        chunks.Remove(coarseKey);
+        loaded.Remove(coarseKey);
+        var distantChild = distant.OfType<ActiveProbeBlock>().First();
+        var distantNested = new ActiveProbeBlock(distantChild);
+        distantChild.Add(distantNested);
+        if (distantChild.Enabled || distantNested.Enabled || !distantChild.Visible ||
+            (int)updatingCount.GetValue(scene)! != 0)
+            throw new Exception("Rendered chunk outside update distance was not paused");
+        type.GetMethod("ApplyBlockUpdate", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(scene, [new BlockInteractionUpdate(50, 1, 1, typeof(ActiveProbeBlock).FullName!, 20)]);
+        if (distant.OfType<ActiveProbeBlock>().Count() != 2 || distant.OfType<ActiveProbeBlock>().Any(block => block.Enabled))
+            throw new Exception("Server change outside update distance was lost or activated");
+        scene.Draw(time);
+        if ((int)drawingCount.GetValue(scene)! != 1)
+            throw new Exception("Visible non-batched chunk was not counted as drawing");
+        GameSettings.Current.RenderDistance = 2;
+        GameSettings.Current.UpdateDistance = 3;
+        scene.Camera.Position = new Vector3(0.5f, 1, 1);
+        scene.Camera.Rotation = new Quaternion(0, MathHelper.PiOver2, 0, 1);
+        update.Invoke(scene, [0d]);
+        scene.Draw(time);
+        if (distantChild.Enabled || (int)updatingCount.GetValue(scene)! != 0)
+            throw new Exception("Distant chunk behind the camera was updated");
+        scene.Camera.Rotation = new Quaternion(0, -MathHelper.PiOver2, 0, 1);
+        update.Invoke(scene, [0d]);
+        scene.Draw(time);
+        if (!distantChild.Enabled || !distantNested.Enabled || distantChild.Visible || distantNested.Visible ||
+            (int)updatingCount.GetValue(scene)! != 1 || (int)drawingCount.GetValue(scene)! != 0 ||
+            !chunks.ContainsKey((3, 0, 0)) || requested.Count != 343)
+            throw new Exception("Update-only chunk was not retained, updated and hidden");
+        distantNested.Enabled = false;
+        GameSettings.Current.UpdateDistance = 2;
+        GameSettings.Current.RenderDistance = 3;
+        update.Invoke(scene, [0d]);
+        GameSettings.Current.UpdateDistance = 3;
+        update.Invoke(scene, [0d]);
+        if (!distantChild.Enabled || distantNested.Enabled || !distantNested.Visible)
+            throw new Exception("Original component state was not preserved across range changes");
+        type.GetMethod("ApplyBlockUpdate", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(scene, [new BlockInteractionUpdate(49, 1, 1, "", 0)]);
+        if (game.Components.Contains(distantChild) || game.Components.Contains(distantNested))
+            throw new Exception("Server block removal left descendant components registered");
+        scene.Draw(time);
+        if ((int)updatingCount.GetValue(scene)! != 1 || (int)drawingCount.GetValue(scene)! != 1)
+            throw new Exception("Non-empty chunk was not counted");
+        var apply = type.GetMethod("ApplyBlockUpdate", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        apply.Invoke(scene, [new BlockInteractionUpdate(50, 1, 1, "", 0)]);
+        if ((int)updatingCount.GetValue(scene)! != 0 || (int)drawingCount.GetValue(scene)! != 0)
+            throw new Exception("Chunk remained counted after its last block was removed");
+        if (chunks.ContainsKey((3, 0, 0)) || !loaded.Contains((3, 0, 0)))
+            throw new Exception("Empty chunk object was retained or its server subscription was lost");
+        scene.Draw(time);
+        if ((int)updatingCount.GetValue(scene)! != 0 || (int)drawingCount.GetValue(scene)! != 0)
+            throw new Exception("Empty chunk was counted after drawing");
+        apply.Invoke(scene, [new BlockInteractionUpdate(50, 1, 1, typeof(ActiveProbeBlock).FullName!, 20)]);
+        scene.Draw(time);
+        if ((int)updatingCount.GetValue(scene)! != 1 || (int)drawingCount.GetValue(scene)! != 1)
+            throw new Exception("Chunk was not counted after a block was added again");
+        accept.Invoke(scene, [new ChunkData { Y = 1, Z = 1, Size = 16,
+            TypeSet = [typeof(ActiveProbeBlock).FullName!],
+            Blocks = [new BlockData { X = 1, Y = 1, Z = 1, Surface = false },
+                new BlockData { X = 2, Y = 1, Z = 1, Surface = false }] }, time]);
+        var depthOnly = chunks[(0, 1, 1)];
+        depthOnly.Update(time);
+        var depthChild = depthOnly.OfType<ActiveProbeBlock>().First();
+        if (depthChild.Enabled || (int)updatingCount.GetValue(scene)! != 1)
+            throw new Exception("Depth-only chunk was updating or counted");
+        scene.BlockPredictions.Predict(901, (1, 17, 17), true, null, 20);
+        scene.BlockPredictions.Process(new NetworkPacket(BlockInteractionProtocol.PredictionResultCode,
+            BlockInteractionProtocol.WritePredictionResult(901, [])));
+        depthChild = depthOnly.OfType<ActiveProbeBlock>().Single(block => block.Position.X == 1);
+        if (depthChild.Enabled || (int)updatingCount.GetValue(scene)! != 1)
+            throw new Exception("Rejected depth block prediction activated its chunk");
+        apply.Invoke(scene, [new BlockInteractionUpdate(1, 17, 17, typeof(ActiveProbeBlock).FullName!, 20)]);
+        if (!depthChild.Enabled || (int)updatingCount.GetValue(scene)! != 2)
+            throw new Exception("Exposed depth block did not activate its chunk");
+        apply.Invoke(scene, [new BlockInteractionUpdate(1, 17, 17, typeof(ActiveProbeBlock).FullName!, 20, false)]);
+        if (depthChild.Enabled || (int)updatingCount.GetValue(scene)! != 1)
+            throw new Exception("Chunk without surface blocks remained active");
+        apply.Invoke(scene, [new BlockInteractionUpdate(1, 17, 17, "", 0)]);
+        apply.Invoke(scene, [new BlockInteractionUpdate(2, 17, 17, "", 0)]);
+        for (int i = 0; i < 50; i++)
+        {
+            apply.Invoke(scene, [new BlockInteractionUpdate(1, 17, 17, typeof(DaylightBlock).FullName!, 20)]);
+            var transient = chunks[(0, 1, 1)];
+            apply.Invoke(scene, [new BlockInteractionUpdate(1, 17, 17, "", 0)]);
+            if (chunks.ContainsKey((0, 1, 1)) || game.Components.Contains(transient))
+                throw new Exception("Empty chunk accumulated after repeated block changes");
+            foreach (var name in new[] { "dirtyMeshes", "priorityMeshes", "changedMeshes" })
+                if (((Queue<Chunk>)type.GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(scene)!).Contains(transient))
+                    throw new Exception("Empty chunk is still retained by a mesh queue");
+        }
+        loaded.Remove((0, 1, 1));
+        GameSettings.Current.RenderDistance = 2;
+        GameSettings.Current.UpdateDistance = 2;
+        update.Invoke(scene, [0d]);
+        if (requested.Count != 125 || chunks.ContainsKey((3, 0, 0)))
+            throw new Exception("Chunk was not unloaded after leaving both ranges");
+        var fluid = type.GetField("fluidPrediction", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(scene)!;
+        var fluidType = fluid.GetType();
+        var fluidQueue = (Queue<(int x, int y, int z)>)fluidType.GetField("queue", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(fluid)!;
+        var fluidQueued = (HashSet<(int x, int y, int z)>)fluidType.GetField("queued", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(fluid)!;
+        var staleFluid = (16000, 1, 1);
+        var nearbyFluid = (16, 1, 1);
+        fluidQueue.Enqueue(staleFluid);
+        fluidQueued.Add(staleFluid);
+        fluidQueue.Enqueue(nearbyFluid);
+        fluidQueued.Add(nearbyFluid);
+        for (int x = 1; x <= 10; x++)
+        {
+            scene.Player.Position = new Vector3(x * 16 + 0.5f, 1, 1);
+            update.Invoke(scene, [0d]);
+            if (x == 1 && (fluidQueue.Contains(staleFluid) || fluidQueued.Contains(staleFluid) ||
+                !fluidQueue.Contains(nearbyFluid) || !fluidQueued.Contains(nearbyFluid)))
+                throw new Exception("Unloaded fluid queue entries were not pruned correctly");
+            int edge = x + 2;
+            accept.Invoke(scene, [new ChunkData { X = edge, Size = 16,
+                TypeSet = [typeof(DaylightBlock).FullName!], Blocks = [new BlockData { X = 1, Y = 1, Z = 1 }] }, time]);
+            if (chunks.Count != Math.Min(x, 5) || loaded.Count != chunks.Count ||
+                !chunks.ContainsKey((edge, 0, 0)) || chunks.Keys.Any(key => Math.Abs(key.Item1 - x) > 2))
+                throw new Exception($"Loaded chunks accumulated after moving to chunk {x}");
+        }
+        for (int center = 20; center <= 23; center++)
+        {
+            scene.Player.Position = new Vector3(center * 16 + 0.5f, 1, 1);
+            update.Invoke(scene, [0d]);
+            for (int x = center - 2; x <= center + 2; x++)
+            for (int y = -2; y <= 2; y++)
+            for (int z = -2; z <= 2; z++)
+            {
+                if (chunks.ContainsKey((x, y, z))) continue;
+                accept.Invoke(scene, [new ChunkData { X = x, Y = y, Z = z, Size = 16,
+                    TypeSet = [typeof(ActiveProbeBlock).FullName!], Blocks = [new BlockData { X = 1, Y = 1, Z = 1 }] }, time]);
+                chunks[(x, y, z)].Update(time);
+            }
+            if (chunks.Count != 125 || loaded.Count != 125 || (int)updatingCount.GetValue(scene)! != 125 ||
+                chunks.Keys.Any(key => Math.Abs(key.Item1 - center) > 2 || Math.Abs(key.Item2) > 2 || Math.Abs(key.Item3) > 2))
+                throw new Exception($"Three-dimensional chunk range grew after moving to {center}");
+        }
+        var refresh = (Queue<((int x, int y, int z) chunk, (int, int, int) section)>)
+            type.GetField("daylightRefresh", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(scene)!;
+        var refreshPending = (HashSet<((int x, int y, int z) chunk, (int, int, int) section)>)
+            type.GetField("daylightPending", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(scene)!;
+        var staleRefresh = ((1000, 0, 0), (99, 99, 99));
+        var liveRefresh = ((22, 0, 0), (99, 99, 99));
+        refresh.Enqueue(staleRefresh);
+        refreshPending.Add(staleRefresh);
+        refresh.Enqueue(liveRefresh);
+        refreshPending.Add(liveRefresh);
+        scene.Player.Position = new Vector3(24 * 16 + 0.5f, 1, 1);
+        update.Invoke(scene, [0d]);
+        if (refresh.Contains(staleRefresh) || refreshPending.Contains(staleRefresh) ||
+            !refresh.Contains(liveRefresh) || !refreshPending.Contains(liveRefresh))
+            throw new Exception("Unloaded daylight work was not pruned correctly");
+        Console.WriteLine("Out-of-range chunks, child components, and mesh queues unload correctly");
+        game.Exit();
+    }
+}
+
+public sealed class ActiveProbeBlock(GameObject parent) : Block(parent)
+{
+    public static int Updates, Draws;
+    public override void Update(GameTime gameTime) => Updates++;
+    public override void Draw(GameTime gameTime) => Draws++;
 }
 
 sealed class ShadowBenchmark(ModForge.Client.ModForge game, GameScene scene) : GameComponent(game)

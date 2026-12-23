@@ -135,6 +135,12 @@ public sealed class ItemRenderer(GameScene scene) : IDisposable
         foreach (var item in ModLoader.Items) GetIcon(item);
     }
 
+    internal void InvalidateIconsAfterDeviceReset()
+    {
+        foreach (var icon in icons.Values) icon.Dispose();
+        icons.Clear();
+    }
+
     internal void RefreshTextureQuality()
     {
         foreach (var icon in icons.Values) icon.Dispose();

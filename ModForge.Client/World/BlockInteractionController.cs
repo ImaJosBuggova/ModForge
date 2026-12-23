@@ -184,9 +184,10 @@ public static class BlockInteractionController
             scene.ApplyBlockUpdate(value);
         }
 
-        private static BlockInteractionUpdate Snapshot((int x, int y, int z) key, Blocks.Block block) =>
+        private BlockInteractionUpdate Snapshot((int x, int y, int z) key, Blocks.Block block) =>
             block == null ? new(key.x, key.y, key.z, "", 0) :
-                new(key.x, key.y, key.z, block.GetType().FullName, block.Health.Value);
+                new(key.x, key.y, key.z, block.GetType().FullName, block.Health.Value,
+                    block.Parent is Chunk chunk && chunk.IsSurfaceBlock(key));
 
         private void EmitBreak(State state, Blocks.Block block)
         {

@@ -30,6 +30,47 @@ sealed class PhysicsCheck(ModForge.Client.ModForge game, GameScene scene) : Game
         var data = new ChunkData { X = 0, Y = 0, Z = 0, Size = 16 };
         var chunk = new Chunk(scene, data.Serialize());
         scene.Add(chunk);
+        var loaded = (HashSet<(int, int, int)>)typeof(GameScene)
+            .GetField("loadedChunks", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(scene)!;
+        var chunks = (Dictionary<(int, int, int), Chunk>)typeof(GameScene)
+            .GetField("chunks", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(scene)!;
+        for (int x = -2; x <= 2; x++)
+        for (int y = -2; y <= 2; y++)
+        for (int z = -2; z <= 2; z++) loaded.Add((x, y, z));
+        chunks.Add((0, 0, 0), chunk);
+
+        var lodChunk = new Chunk(scene, new ChunkData { X = 1, Size = 16, LodCellSize = 4 }.Serialize());
+        chunks.Add((1, 0, 0), lodChunk);
+        scene.Add(lodChunk);
+        scene.Player.Position = new Vector3(14.5f, 4, 4);
+        scene.Player.Physics.MoveHorizontal(new Vector3(1, 0, 0));
+        if (scene.Player.Position.X is < 15.19f or > 15.201f)
+            throw new Exception($"Player entered protruding LOD boundary: X={scene.Player.Position.X}");
+        scene.Remove(lodChunk);
+        chunks.Remove((1, 0, 0));
+        var pendingChunk = new Chunk(scene, new ChunkData
+        {
+            X = 1, Size = 16, TypeSet = [typeof(BasicBlock).FullName!],
+            Blocks = [new BlockData { X = 0, Y = 4, Z = 4 }]
+        }.Serialize());
+        chunks.Add((1, 0, 0), pendingChunk);
+        scene.Add(pendingChunk);
+        scene.Player.Physics.MoveHorizontal(new Vector3(1, 0, 0));
+        if (scene.Player.Position.X > 15.201f)
+            throw new Exception("Player entered a chunk before its collision blocks were initialized");
+        scene.Remove(pendingChunk);
+        chunks.Remove((1, 0, 0));
+        scene.Player.Physics.MoveHorizontal(new Vector3(1, 0, 0));
+        if (scene.Player.Position.X < 16.19f)
+            throw new Exception("Loaded empty chunk blocked movement after LOD replacement");
+
+        loaded.Remove((-1, 0, 0));
+        scene.Player.Position = new Vector3(1, 4, 4);
+        scene.Player.Physics.MoveHorizontal(new Vector3(-1, 0, 0));
+        if (scene.Player.Position.X is < 0.799f or > 0.811f)
+            throw new Exception($"Player entered missing negative boundary: X={scene.Player.Position.X}");
+        loaded.Add((-1, 0, 0));
+
         foreach (byte y in new byte[] { 1, 2, 3 })
         {
             var block = new BasicBlock(chunk) { Position = new Vector3(0, y, 0) };
@@ -70,6 +111,7 @@ sealed class PhysicsCheck(ModForge.Client.ModForge game, GameScene scene) : Game
         peer.GetStream().ReadTimeout = 2000;
         peer.GetStream().HandlePacket();
         scene.Player.NetworkSync.Reset(scene.Player.Position, Quaternion.Identity);
+        scene.Player.NetworkSync.Update(1);
         scene.Player.NetworkSync.SendTransform(scene.Player.Position, Quaternion.Identity);
         if (peer.Client.Poll(100_000, SelectMode.SelectRead))
             throw new Exception("Unchanged transform sent an unnecessary packet");

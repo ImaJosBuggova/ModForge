@@ -46,19 +46,12 @@ static class StreamingBenchmark
                 var packet = peer.GetStream().HandlePacket() ?? throw new Exception("Missing benchmark response");
                 if (packet.Code == ChunkBatchProtocol.AreaCode)
                 {
-                    if (BinaryPrimitives.ReadInt32LittleEndian(packet.Data) != 1)
+                    if (!ChunkBatchProtocol.TryReadAreaResult(packet.Data, out int id, out bool success) || id != 1 || !success)
                         throw new Exception("Unexpected benchmark completion");
                     break;
                 }
                 if (packet.Code == ChunkBatchProtocol.EmptyChunksCode)
-                {
-                    if (!ChunkBatchProtocol.TryReadEmptyChunks(packet.Data, out var empty))
-                        throw new Exception("Invalid empty chunk response");
-                    count += empty.Length;
-                    if (first == 0) first = stopwatch.ElapsedMilliseconds;
-                    if (initial == 0 && count >= 27) initial = stopwatch.ElapsedMilliseconds;
-                    continue;
-                }
+                    throw new Exception("Empty chunk coordinates were sent");
                 if (packet.Code != ChunkBatchProtocol.ResponseCode) continue;
                 if (!ChunkBatchProtocol.TryReadResponse(packet.Data, out var snapshots))
                     throw new Exception("Invalid benchmark response");
@@ -66,8 +59,7 @@ static class StreamingBenchmark
                 if (first == 0) first = stopwatch.ElapsedMilliseconds;
                 if (initial == 0 && count >= 27) initial = stopwatch.ElapsedMilliseconds;
             }
-            Console.WriteLine($"Terrain streaming: first={first}ms, first27={initial}ms, {count} chunks={stopwatch.ElapsedMilliseconds}ms, generation={generator.ElapsedMs:F0}ms");
-            if (count != 125) throw new Exception($"Expected 125 chunks, got {count}");
+            Console.WriteLine($"Terrain streaming: first={first}ms, first27={initial}ms, {count} non-empty chunks={stopwatch.ElapsedMilliseconds}ms, generation={generator.ElapsedMs:F0}ms");
         }
         finally
         {

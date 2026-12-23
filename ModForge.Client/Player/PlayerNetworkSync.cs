@@ -29,7 +29,7 @@ public class PlayerNetworkSync(Player player) : GameObject(player)
     public void EnsurePath(Vector3 beforeMovement)
     {
         if (_sentTransform && !Parent.Physics.CanFollowServerPath(_lastPosition, Parent.Position))
-            SendTransform(beforeMovement, Scene.Camera.Rotation);
+            SendTransform(beforeMovement, Scene.Camera.Rotation, urgent: true);
     }
 
     public void Update(float delta)
@@ -49,9 +49,11 @@ public class PlayerNetworkSync(Player player) : GameObject(player)
         SendTransform(Parent.Position, rotation);
     }
 
-    public void SendTransform(Vector3 position, Quaternion rotation)
+    public void SendTransform(Vector3 position, Quaternion rotation) => SendTransform(position, rotation, urgent: false);
+
+    private void SendTransform(Vector3 position, Quaternion rotation, bool urgent)
     {
-        if (_timer < SendInterval) return;
+        if (!urgent && _timer < SendInterval) return;
         if (_sentTransform && position == _lastPosition && rotation.X == _lastPitch && rotation.Y == _lastYaw)
             return;
         if (Client.TrySend(new(2, new PlayerTransformData

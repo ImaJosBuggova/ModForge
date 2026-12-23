@@ -124,12 +124,13 @@ Server.PacketReceived += (sender, packet) =>
     else if (packet.Code == ChunkBatchProtocol.AreaCode)
     {
         if (client.Player == null) return;
-        if (!ChunkBatchProtocol.TryReadAreaRequest(packet.Data, out int id, out int x, out int y, out int z, out int radius))
+        if (!ChunkBatchProtocol.TryReadAreaRequest(packet.Data, out int id, out int x, out int y, out int z,
+            out int radius, out int retainRadius, out bool resetSubscriptions, out var forward))
         {
             Console.Error.WriteLine($"Invalid chunk area request from {client.Player.Username}.");
             return;
         }
-        chunkRequests.QueueArea(client, id, x, y, z, radius);
+        chunkRequests.QueueArea(client, id, x, y, z, radius, retainRadius, resetSubscriptions, forward);
     }
     else if(packet.Code == 2)
     {

@@ -29,6 +29,10 @@ public sealed class DebugOverlay(GameScene scene) : DrawableGameComponent(scene.
     private long pendingPing;
     private double lastPingTime = double.NegativeInfinity;
     private double? pingMilliseconds;
+    private (int usedKiB, int totalKiB)? videoMemory;
+    private double lastVideoMemorySample = double.NegativeInfinity;
+    private (int ready, int needed) chunkCounts;
+    private double lastChunkCountSample = double.NegativeInfinity;
 
     protected override void LoadContent()
     {
@@ -122,6 +126,11 @@ public sealed class DebugOverlay(GameScene scene) : DrawableGameComponent(scene.
     {
         frames++;
         if (!visible || !scene.HasInitialState) return;
+        if (clock.Elapsed.TotalSeconds - lastVideoMemorySample >= 1)
+        {
+            videoMemory = GraphicsSelection.VideoMemory();
+            lastVideoMemorySample = clock.Elapsed.TotalSeconds;
+        }
         string text = DebugText();
         Vector2 size = font.MeasureString(text);
         var viewport = GraphicsDevice.Viewport;
@@ -140,14 +149,24 @@ public sealed class DebugOverlay(GameScene scene) : DrawableGameComponent(scene.
         var position = scene.Player.Position;
         var rotation = scene.Camera.Rotation;
         var chunk = GameScene.ChunkPosition(position);
-        var counts = scene.DebugChunkCounts;
+        // Counting walks every requested key, so it is not repeated each frame.
+        if (clock.Elapsed.TotalSeconds - lastChunkCountSample >= 0.5)
+        {
+            chunkCounts = scene.DebugChunkCounts;
+            lastChunkCountSample = clock.Elapsed.TotalSeconds;
+        }
+        var counts = chunkCounts;
         string ping = pingMilliseconds is double ms ? ms.ToString("0.0", CultureInfo.InvariantCulture) + " ms" : "N/A";
+        string vram = videoMemory is { } memory
+            ? string.Format(CultureInfo.InvariantCulture, "{0:0}/{1:0} MiB (GPU-wide)", memory.usedKiB / 1024d, memory.totalKiB / 1024d)
+            : "N/A";
         return string.Format(CultureInfo.InvariantCulture,
             "Position: {0:0.00}, {1:0.00}, {2:0.00}\nRotation: yaw {3:0.0}, pitch {4:0.0}\n" +
-            "Chunk: {5}, {6}, {7}\nChunks received/requested: {8}/{9}\n" +
+            "Chunk: {5}, {6}, {7}\nChunks ready/needed: {8}/{9}\nDrawing chunks: {15}\nUpdating chunks: {17}\nVRAM: {16}\n" +
             "FPS: {10:0}  UPS: {11:0}  Ping: {12}\nDownload: {13:0.0} KiB/s  Upload: {14:0.0} KiB/s",
             position.X, position.Y, position.Z, MathHelper.ToDegrees(rotation.Y), MathHelper.ToDegrees(rotation.X),
-            chunk.x, chunk.y, chunk.z, counts.received, counts.requested, fps, ups, ping, download / 1024, upload / 1024);
+            chunk.x, chunk.y, chunk.z, counts.ready, counts.needed, fps, ups, ping, download / 1024, upload / 1024,
+            scene.DebugDrawingChunks, vram, scene.DebugUpdatingChunks);
     }
 
     protected override void Dispose(bool disposing)

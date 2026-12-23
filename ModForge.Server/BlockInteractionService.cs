@@ -22,7 +22,7 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
     private static readonly (int x, int y, int z)[] Faces =
         [(-1, 0, 0), (1, 0, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1)];
     private readonly record struct ChunkBlock(byte X, byte Y, byte Z, string Type, int Health, bool Surface);
-    public readonly record struct SnapshotDamage(byte X, byte Y, byte Z, string Type, int Health);
+    public readonly record struct SnapshotDamage(byte X, byte Y, byte Z, string Type, int Health, bool Surface = true);
 
     public void StartFlow()
     {
@@ -56,9 +56,9 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
         lock (interactionLock)
         {
             bool wasActive = fluids != null && IsChunkActive((x, y, z));
-            sentChunks.GetOrCreateValue(player).TryAdd((x, y, z), 0);
+            sentChunks.GetOrCreateValue(player).TryAdd((x, y, z), 1);
             SendChangedBlocks(player, x, y, z);
-            if (!wasActive) fluids?.ActivateChunk(x, y, z);
+            if (!wasActive && IsChunkActive((x, y, z))) fluids?.ActivateChunk(x, y, z);
         }
     }
 
@@ -67,37 +67,40 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
         lock (interactionLock)
         {
             if (!player.Connected || !sendSnapshot()) return;
-            RegisterSentChunk(player, x, y, z);
+            RegisterSentChunk(player, x, y, z, 1);
         }
     }
 
-    public void SendChunks(NetworkPlayer player, Action<Action<int, int, int, IReadOnlyList<SnapshotDamage>>> sendSnapshots)
+    public void SendChunks(NetworkPlayer player, Action<Action<int, int, int, IReadOnlyList<SnapshotDamage>, byte>> sendSnapshots)
     {
         lock (interactionLock)
         {
             if (!player.Connected) return;
-            sendSnapshots((x, y, z, damaged) => RegisterSentChunk(player, x, y, z, damaged));
+            sendSnapshots((x, y, z, damaged, cellSize) => RegisterSentChunk(player, x, y, z, cellSize, damaged));
         }
     }
 
-    private void RegisterSentChunk(NetworkPlayer player, int x, int y, int z,
+    private void RegisterSentChunk(NetworkPlayer player, int x, int y, int z, byte cellSize,
         IReadOnlyList<SnapshotDamage>? damaged = null)
     {
         bool wasActive = fluids != null && IsChunkActive((x, y, z));
-        sentChunks.GetOrCreateValue(player).TryAdd((x, y, z), 0);
-        if (damaged == null) SendChangedBlocks(player, x, y, z);
-        else
-            foreach (var block in damaged)
-                SendChangedBlock(player, x, y, z, block.X, block.Y, block.Z, block.Type, block.Health);
-        if (!wasActive) fluids?.ActivateChunk(x, y, z);
+        sentChunks.GetOrCreateValue(player)[(x, y, z)] = cellSize;
+        if (cellSize == 1)
+        {
+            if (damaged == null) SendChangedBlocks(player, x, y, z);
+            else
+                foreach (var block in damaged)
+                    SendChangedBlock(player, x, y, z, block.X, block.Y, block.Z, block.Type, block.Health, block.Surface);
+        }
+        if (!wasActive && IsChunkActive((x, y, z))) fluids?.ActivateChunk(x, y, z);
     }
 
     private static void SendChangedBlock(NetworkPlayer player, int x, int y, int z,
-        byte bx, byte by, byte bz, string type, int health)
+        byte bx, byte by, byte bz, string type, int health, bool surface = true)
     {
         if (!BlockInteractionProtocol.IsValidBlockType(type)) return;
         var update = new BlockInteractionUpdate(x * WorldSettings.ChunkSize + bx,
-            y * WorldSettings.ChunkSize + by, z * WorldSettings.ChunkSize + bz, type, health);
+            y * WorldSettings.ChunkSize + by, z * WorldSettings.ChunkSize + bz, type, health, surface);
         player.Stream.SendPacket(new(BlockInteractionProtocol.UpdateCode, BlockInteractionProtocol.WriteUpdate(update)));
     }
 
@@ -130,6 +133,28 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
 
     public bool HasSentChunk(NetworkPlayer player, int x, int y, int z) =>
         sentChunks.TryGetValue(player, out var chunks) && chunks.ContainsKey((x, y, z));
+
+    public bool HasSentChunk(NetworkPlayer player, int x, int y, int z, byte cellSize) =>
+        sentChunks.TryGetValue(player, out var chunks) && chunks.TryGetValue((x, y, z), out byte current) && current == cellSize;
+
+    public byte SentChunkCellSize(NetworkPlayer player, int x, int y, int z) =>
+        sentChunks.TryGetValue(player, out var chunks) && chunks.TryGetValue((x, y, z), out byte cellSize) ? cellSize : (byte)0;
+
+    internal void SendDepthBlock(NetworkPlayer player, int x, int y, int z, SnapshotDamage block)
+    {
+        if (WasSent(player, (x, y, z)))
+            SendChangedBlock(player, x, y, z, block.X, block.Y, block.Z, block.Type, block.Health, false);
+    }
+
+    public void RetainChunksInArea(NetworkPlayer player, int x, int y, int z, int radius, bool reset = false)
+    {
+        lock (interactionLock)
+            if (sentChunks.TryGetValue(player, out var chunks))
+                foreach (var key in chunks.Keys)
+                    if (reset || Math.Abs((long)key.Item1 - x) > radius || Math.Abs((long)key.Item2 - y) > radius ||
+                        Math.Abs((long)key.Item3 - z) > radius)
+                        chunks.TryRemove(key, out _);
+    }
 
     public bool HandlePacket(NetworkPlayer player, NetworkPacket packet)
     {
@@ -378,10 +403,10 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
                     var block = Find(position);
                     if (block is not { Surface: false, Health: > 0 } ||
                         !BlockInteractionProtocol.IsValidBlockType(block.Value.Type)) continue;
-                    depthUpdates.Add(new(position.Item1, position.Item2, position.Item3, block.Value.Type, block.Value.Health));
+                    depthUpdates.Add(new(position.Item1, position.Item2, position.Item3, block.Value.Type, block.Value.Health, false));
                 }
             }
-            else updates.Add(new(target.Item1, target.Item2, target.Item3, minedBlock.Type, minedBlock.Health));
+            else updates.Add(new(target.Item1, target.Item2, target.Item3, minedBlock.Type, minedBlock.Health, minedBlock.Surface));
         }
         else
         {
@@ -449,7 +474,7 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
                 below.Type = replacement.BlockType;
                 below.Health = replacement.MaxHealth;
                 below.Opaque = replacement.Opaque;
-                updates.Add(new(belowPosition.Item1, belowPosition.Item2, belowPosition.Item3, below.Type, below.Health));
+                updates.Add(new(belowPosition.Item1, belowPosition.Item2, belowPosition.Item3, below.Type, below.Health, below.Surface));
             }
         }
         context.SaveChanges();
@@ -500,7 +525,7 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
     }
 
     private bool WasSent(NetworkPlayer player, (int, int, int) key) =>
-        sentChunks.TryGetValue(player, out var chunks) && chunks.ContainsKey(key);
+        sentChunks.TryGetValue(player, out var chunks) && chunks.TryGetValue(key, out byte cellSize) && cellSize == 1;
 
     private bool IsChunkActive((int, int, int) key) =>
         Server.Players.Keys.Any(player => player.Connected && WasSent(player, key));

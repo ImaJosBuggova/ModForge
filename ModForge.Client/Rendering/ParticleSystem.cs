@@ -4,6 +4,7 @@ using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using ModForge.Client.Blocks;
 using ModForge.Client.Scenes;
+using ModForge.Client.World;
 
 namespace ModForge.Client.Rendering;
 
@@ -126,7 +127,9 @@ public sealed class ParticleSystem(GameScene scene) : GameObject(scene)
             particle.Velocity += particle.Definition.Acceleration * delta;
         }
         foreach (var emitter in emitters)
-            if (Vector3.DistanceSquared(emitter.ParticlePosition, scene.Camera.Position) <= EmitterDistance * EmitterDistance)
+            if (scene.IsWithinUpdateDistance(emitter.ParticlePosition) &&
+                (emitter is not Block { Parent: Chunk chunk } || chunk.LocallyUpdating) &&
+                Vector3.DistanceSquared(emitter.ParticlePosition, scene.Camera.Position) <= EmitterDistance * EmitterDistance)
                 emitter.EmitParticles(this, delta);
     }
 

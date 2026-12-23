@@ -10,8 +10,29 @@ public static class ChunkBatchProtocol
     public const byte EmptyChunksCode = 31;
     public const byte AreaProgressCode = 32;
     public const int MaxChunks = 8;
+    public const int MaxResponseChunks = byte.MaxValue;
+    public const int AreaGroupSize = 64;
     private const int CoordinateBytes = 3 * sizeof(int);
+    private const int AreaRequestBytes = 6 * sizeof(int) + 1 + 3 * sizeof(float);
     public const int MaxEmptyChunks = ushort.MaxValue / CoordinateBytes;
+
+    public static byte[] WriteAreaResult(int id, bool success)
+    {
+        var data = new byte[sizeof(int) + 1];
+        BinaryPrimitives.WriteInt32LittleEndian(data, id);
+        data[sizeof(int)] = success ? (byte)1 : (byte)0;
+        return data;
+    }
+
+    public static bool TryReadAreaResult(ReadOnlySpan<byte> data, out int id, out bool success)
+    {
+        id = 0;
+        success = false;
+        if (data.Length != sizeof(int) + 1 || data[sizeof(int)] > 1) return false;
+        id = BinaryPrimitives.ReadInt32LittleEndian(data);
+        success = data[sizeof(int)] == 1;
+        return true;
+    }
 
     public static byte[] WriteEmptyChunks(IReadOnlyList<(int x, int y, int z)> chunks)
     {
@@ -43,28 +64,57 @@ public static class ChunkBatchProtocol
         return true;
     }
 
-    public static byte[] WriteAreaRequest(int id, int x, int y, int z, int radius)
+    public static byte[] WriteAreaRequest(int id, int x, int y, int z, int radius, int? retainRadius = null,
+        bool resetSubscriptions = false, (float x, float y, float z) forward = default)
     {
-        var data = new byte[5 * sizeof(int)];
+        var data = new byte[AreaRequestBytes];
         BinaryPrimitives.WriteInt32LittleEndian(data, id);
         BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(4), x);
         BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(8), y);
         BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(12), z);
         BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(16), radius);
+        BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(20), retainRadius ?? radius);
+        data[24] = resetSubscriptions ? (byte)1 : (byte)0;
+        BinaryPrimitives.WriteSingleLittleEndian(data.AsSpan(25), forward.x);
+        BinaryPrimitives.WriteSingleLittleEndian(data.AsSpan(29), forward.y);
+        BinaryPrimitives.WriteSingleLittleEndian(data.AsSpan(33), forward.z);
         return data;
     }
 
     public static bool TryReadAreaRequest(ReadOnlySpan<byte> data, out int id, out int x,
         out int y, out int z, out int radius)
+        => TryReadAreaRequest(data, out id, out x, out y, out z, out radius, out _);
+
+    public static bool TryReadAreaRequest(ReadOnlySpan<byte> data, out int id, out int x,
+        out int y, out int z, out int radius, out int retainRadius)
+        => TryReadAreaRequest(data, out id, out x, out y, out z, out radius, out retainRadius, out _);
+
+    public static bool TryReadAreaRequest(ReadOnlySpan<byte> data, out int id, out int x,
+        out int y, out int z, out int radius, out int retainRadius, out bool resetSubscriptions)
+        => TryReadAreaRequest(data, out id, out x, out y, out z, out radius, out retainRadius,
+            out resetSubscriptions, out _);
+
+    public static bool TryReadAreaRequest(ReadOnlySpan<byte> data, out int id, out int x,
+        out int y, out int z, out int radius, out int retainRadius, out bool resetSubscriptions,
+        out (float x, float y, float z) forward)
     {
-        id = x = y = z = radius = 0;
-        if (data.Length != 5 * sizeof(int)) return false;
+        forward = default;
+        id = x = y = z = radius = retainRadius = 0;
+        resetSubscriptions = false;
+        if (data.Length != AreaRequestBytes || data[24] > 1) return false;
+        forward = (BinaryPrimitives.ReadSingleLittleEndian(data[25..]),
+            BinaryPrimitives.ReadSingleLittleEndian(data[29..]),
+            BinaryPrimitives.ReadSingleLittleEndian(data[33..]));
+        if (!float.IsFinite(forward.x) || !float.IsFinite(forward.y) || !float.IsFinite(forward.z)) return false;
         id = BinaryPrimitives.ReadInt32LittleEndian(data);
         x = BinaryPrimitives.ReadInt32LittleEndian(data[4..]);
         y = BinaryPrimitives.ReadInt32LittleEndian(data[8..]);
         z = BinaryPrimitives.ReadInt32LittleEndian(data[12..]);
         radius = BinaryPrimitives.ReadInt32LittleEndian(data[16..]);
-        return radius >= WorldSettings.MinRenderDistance && radius <= WorldSettings.MaxRenderDistance;
+        retainRadius = BinaryPrimitives.ReadInt32LittleEndian(data[20..]);
+        resetSubscriptions = data[24] == 1;
+        return radius >= WorldSettings.MinProtocolDistance && radius <= WorldSettings.MaxRenderDistance &&
+            retainRadius >= radius && retainRadius <= WorldSettings.MaxRenderDistance;
     }
 
     public static byte[] WriteRequest(IReadOnlyList<ChunkRequestData> chunks)
@@ -103,7 +153,7 @@ public static class ChunkBatchProtocol
 
     public static byte[] WriteResponse(IReadOnlyList<byte[]> chunks)
     {
-        if (chunks.Count is < 1 or > MaxChunks) throw new ArgumentOutOfRangeException(nameof(chunks));
+        if (chunks.Count is < 1 or > MaxResponseChunks) throw new ArgumentOutOfRangeException(nameof(chunks));
         int length = 1;
         foreach (var chunk in chunks) length = checked(length + sizeof(int) + chunk.Length);
         if (length > ushort.MaxValue) throw new ArgumentOutOfRangeException(nameof(chunks));
@@ -123,7 +173,7 @@ public static class ChunkBatchProtocol
     public static bool TryReadResponse(ReadOnlySpan<byte> data, out byte[][] chunks)
     {
         chunks = [];
-        if (data.Length < 1 || data[0] is 0 or > MaxChunks) return false;
+        if (data.Length < 1 || data[0] is 0 or > MaxResponseChunks) return false;
         var result = new byte[data[0]][];
         int offset = 1;
         for (int i = 0; i < result.Length; i++)

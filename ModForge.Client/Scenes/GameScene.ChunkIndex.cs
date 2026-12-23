@@ -28,6 +28,7 @@ public partial class GameScene
     {
         if (item is not Chunk chunk) return;
         var key = ChunkPosition(chunk.Octree.Bounds.Min);
+        SetChunkRanges(key, chunk);
         if (!spatialChunks.TryGetValue(key, out var group)) spatialChunks[key] = group = [];
         group.Add(chunk);
         if (chunk.HasTransparentBlocks) transparentChunks.Add(chunk);
@@ -50,6 +51,7 @@ public partial class GameScene
     {
         if (item is Chunk chunk)
         {
+            drawingChunks.Remove(chunk);
             transparentChunks.Remove(chunk);
             shadowChunks.Remove(chunk);
             var key = ChunkPosition(chunk.Octree.Bounds.Min);

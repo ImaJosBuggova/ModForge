@@ -15,18 +15,19 @@ static class SmoothFluidProbe
     {
         var chunks = (Dictionary<(int, int, int), Chunk>)typeof(GameScene).GetField("chunks", Private)!.GetValue(scene)!;
         var types = new[] { typeof(ProbeLiquidSource), typeof(ProbeLiquidFlow1), typeof(ProbeLiquidFlow2), typeof(WaterBlock) };
-        Chunk Add(int x, int z, byte bx, byte bz, byte type)
+        Chunk Add(int x, int z, byte bx, byte bz, byte type, params BlockData[] extra)
         {
             var chunk = new Chunk(scene, new ChunkData { X = x, Z = z, Size = 16,
                 TypeSet = types.Select(t => t.FullName!).ToArray(),
-                Blocks = [new BlockData { X = bx, Y = 2, Z = bz, T = type }] });
+                Blocks = [new BlockData { X = bx, Y = 2, Z = bz, T = type }, .. extra] });
             chunks.Add((x, 0, z), chunk);
             chunk.Update(time);
             return chunk;
         }
 
         using var a = Add(0, 0, 15, 15, 0);
-        using var b = Add(1, 0, 0, 15, 1);
+        // The far block keeps b in the scene when the server removes its fluid.
+        using var b = Add(1, 0, 0, 15, 1, new BlockData { X = 8, Y = 10, Z = 8, T = 3 });
         using var c = Add(0, 1, 15, 0, 2);
         using var d = Add(1, 1, 0, 0, 3);
         try

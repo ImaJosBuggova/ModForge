@@ -95,7 +95,7 @@ public sealed class EntityService
     {
         if (!observer.Connected || observer.Player == null) { ForgetObserver(observer); return; }
         if (!visible.TryGetValue(observer, out var previous)) visible.Add(observer, previous = new());
-        int radius = Math.Clamp(RenderDistance(observer), WorldSettings.MinRenderDistance, WorldSettings.MaxRenderDistance);
+        int radius = Math.Clamp(RenderDistance(observer), WorldSettings.MinProtocolDistance, WorldSettings.MaxRenderDistance);
         var current = observer.HasTransform && observer.Stats.Get<int>("Health").Value > 0
             ? entities.Values.Where(entity => InRange(observer.Transform, entity, radius)).ToDictionary(entity => entity.Id)
             : new Dictionary<long, EntityStateData>();

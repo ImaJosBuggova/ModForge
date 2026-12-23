@@ -86,6 +86,8 @@ if (SingleplayerSession.SavesDirectory != args[0]) throw new Exception("Wrong sa
 ModLoader.LoadMods("Mods");
 using var game = new ModForge.Client.ModForge();
 GameSettings.Current.Username = "Čarobnjak 42";
+GameSettings.Current.RenderDistance = 4;
+GameSettings.Current.UpdateDistance = 3;
 var session = new SingleplayerSession(game);
 session.StartAsync(System.IO.Path.Combine(args[0], "World")).GetAwaiter().GetResult();
 if (!Client.IsConnected) throw new Exception("Bundled server did not connect");
@@ -158,7 +160,7 @@ sealed class SceneCheck(ModForge.Client.ModForge game, GameScene scene, Singlepl
     private TcpClient returningPlayer;
     public override void Update(GameTime gameTime)
     {
-        if (deadline.Elapsed.TotalSeconds > 75) throw new Exception($"Game scene timed out: block={blockStage}, placed={placedPosition}, blockHealth={previousBlockHealth}, selected={scene.Player.SelectedBlock?.Position}, count={scene.Inventory.Own?.Slots[6]?.Count}, combat={combatStep}, health={targetHealth}, sleeper={sleeperCreated}, inspect={inspectRequested}");
+        if (deadline.Elapsed.TotalSeconds > 75) throw new Exception($"Game scene timed out: loading={scene.IsLoading} block={blockStage}, placed={placedPosition}, blockHealth={previousBlockHealth}, selected={scene.Player.SelectedBlock?.Position}, count={scene.Inventory.Own?.Slots[6]?.Count}, combat={combatStep}, health={targetHealth}, sleeper={sleeperCreated}, inspect={inspectRequested}");
         if (scene.IsLoading)
         {
             sawLoading = true;
@@ -702,7 +704,7 @@ for (int attempt = 0; attempt < 2; attempt++)
     if (attempt == 0)
     {
         for (int x = 0; x < 4; x++)
-            if (!Client.TrySend(new NetworkPacket(1, new ChunkRequestData { X = x, Y = 10 }.Serialize())))
+            if (!Client.TrySend(new NetworkPacket(1, new ChunkRequestData { X = x, Y = 0 }.Serialize())))
                 throw new Exception("Failed to send chunk request");
         var chunks = new System.Collections.Generic.HashSet<int>();
         var chunkDeadline = DateTime.UtcNow.AddSeconds(10);

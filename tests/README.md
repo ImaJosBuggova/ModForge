@@ -44,7 +44,7 @@ dotnet run --project tests/ModsMenuProbe/ModsMenuProbe.csproj -p:BuildBaseMods=f
 dotnet run --project tests/ModActivationProbe/ModActivationProbe.csproj -p:BuildBaseMods=false -p:BuildLocalServer=false
 ```
 
-`PlayerPhysicsProbe/` provjerava sudare i slanje međupozicije pri skoku na blok:
+`PlayerPhysicsProbe/` provjerava sudare na granici neučitanih i LOD chunkova te slanje međupozicije pri skoku na blok:
 
 ```bash
 dotnet run --project tests/PlayerPhysicsProbe/PlayerPhysicsProbe.csproj -p:BuildBaseMods=false -p:BuildLocalServer=false
@@ -53,7 +53,9 @@ dotnet run --project tests/PlayerPhysicsProbe/PlayerPhysicsProbe.csproj -p:Build
 `FrameRateProbe/` mjeri stvarne neovisne FPS/UPS limite, provjerava prijem
 tick-rate i item-drop paketa s istim identifikatorom te testira predviđanje
 lomljenja biljke, promjene dnevnog svjetla bez obnove mesha te broj uzoraka i
-osvježavanje LOD-a rasvjete pri pomicanju i promjeni render distancea:
+osvježavanje LOD-a rasvjete pri pomicanju i promjeni render distancea. Test
+`active-chunks` provjerava odvojene update/render domete, serverske promjene
+izvan update dometa i uklanjanje chunkova izvan oba dosega:
 
 ```bash
 SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy dotnet run --project tests/FrameRateProbe/FrameRateProbe.csproj -p:BuildBaseMods=false -p:BuildLocalServer=false -- 20 120
@@ -63,6 +65,7 @@ SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy dotnet run --project tests/Frame
 SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy dotnet run --project tests/FrameRateProbe/FrameRateProbe.csproj -p:BuildBaseMods=false -p:BuildLocalServer=false -- shadow-benchmark
 SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy dotnet run --project tests/FrameRateProbe/FrameRateProbe.csproj -p:BuildBaseMods=false -p:BuildLocalServer=false -- queue
 SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy dotnet run --project tests/FrameRateProbe/FrameRateProbe.csproj -p:BuildBaseMods=false -p:BuildLocalServer=false -- streaming-stability
+SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy dotnet run --project tests/FrameRateProbe/FrameRateProbe.csproj -p:BuildBaseMods=false -p:BuildLocalServer=false -- active-chunks
 ```
 
 `ChunkUpdateProbe/` provjerava ažuriranje oktalnog stabla i grupiranje obnova
@@ -94,9 +97,9 @@ dotnet run --project tests/WaterClientProbe/WaterClientProbe.csproj -p:BuildLoca
 `test_network_packets.py` provjerava TCP postavke i format malih i velikih
 paketa te klijentske brojače prometa. `InventoryUIProbe/` također provjerava
 F5 debug prikaz preko depth buffera, chunk koordinate i ping te izračun FPS/UPS.
-`ChunkStreamingProbe/` i `test_chunk_streaming.py` provjeravaju grupiranje i
-dijeljenje praznih chunkova, promjenu svijeta prije slanja, otkazivanje zahtjeva
-te početno učitavanje prije ostatka područja.
+`ChunkStreamingProbe/` i `test_chunk_streaming.py` provjeravaju da se prazni
+chunkovi ne šalju, da ostaju pretplaćeni za promjene te da otkazivanje zahtjeva
+i početno učitavanje prije ostatka područja rade ispravno.
 `test_block_interactions.py` uključuje lokalnu provjeru odziva
 postavljanja bloka preko stvarne TCP veze.
 

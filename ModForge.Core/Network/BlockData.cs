@@ -8,6 +8,7 @@ public class BlockData : NetworkData
     public byte Y { get; set; }
     public byte Z { get; set; }
     public byte T { get; set; }
+    public bool Surface { get; set; } = true;
 
     
 }

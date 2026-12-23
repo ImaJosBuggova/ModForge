@@ -143,8 +143,6 @@ public sealed class LocalServerStressTest
         byte[] chunkRequest = ChunkBatchProtocol.WriteRequest(
             [new ChunkRequestData { X = chunkX, Y = chunkY, Z = chunkZ }]);
         Send(bot, ChunkBatchProtocol.RequestCode, chunkRequest, cancellationToken);
-        await ReceiveAsync(bot.Connection, packet => packet.Code == ChunkBatchProtocol.ResponseCode ||
-            packet.Code == ChunkBatchProtocol.EmptyChunksCode, TimeSpan.FromSeconds(30), cancellationToken);
         Interlocked.Increment(ref ready);
 
         var rng = new Random(bot.Seed);

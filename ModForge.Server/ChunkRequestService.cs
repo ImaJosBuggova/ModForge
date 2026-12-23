@@ -31,8 +31,9 @@ public sealed class ChunkRequestService
     private static readonly (int x, int y, int z)[] Faces =
         [(-1, 0, 0), (1, 0, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1)];
     private readonly record struct Request(NetworkPlayer Player, ChunkKey[] Chunks, bool Bulk,
-        AreaState? Area = null, int Revision = 0, int Id = 0, int Radius = 0);
-    private readonly record struct SurfaceBlock(byte X, byte Y, byte Z, string Type, int Health);
+        AreaState? Area = null, int Revision = 0, int Id = 0, int Radius = 0, ChunkKey Center = default,
+        (float x, float y, float z) Forward = default);
+    private readonly record struct SurfaceBlock(byte X, byte Y, byte Z, string Type, int Health, bool Surface);
     private sealed class AreaState { public int Revision; }
 
     public ChunkRequestService(DbFactory dbFactory, WorldGen worldGen, BlockInteractionService blockInteractions, BlockRegistry blockRegistry)
@@ -67,34 +68,37 @@ public sealed class ChunkRequestService
         return false;
     }
 
-    public void QueueArea(NetworkPlayer player, int id, int x, int y, int z, int radius)
+    public void QueueArea(NetworkPlayer player, int id, int x, int y, int z, int radius, int? retainRadius = null,
+        bool resetSubscriptions = false, (float x, float y, float z) forward = default)
     {
         var state = areas.GetOrCreateValue(player);
         int revision = Interlocked.Increment(ref state.Revision);
-        if (radius < WorldSettings.MinRenderDistance || radius > WorldSettings.MaxRenderDistance ||
+        if (radius < WorldSettings.MinProtocolDistance || radius > WorldSettings.MaxRenderDistance ||
+            (retainRadius ?? radius) < radius || (retainRadius ?? radius) > WorldSettings.MaxRenderDistance ||
             !InRange(player, new ChunkKey(x, y, z)))
         {
-            SendAreaComplete(player, id);
+            SendAreaComplete(player, id, false);
             return;
         }
-        if (!requests.Writer.TryWrite(new Request(player, [new ChunkKey(x, y, z)], true, state, revision, id, radius)))
+        blockInteractions.RetainChunksInArea(player, x, y, z, retainRadius ?? radius, resetSubscriptions);
+        if (!requests.Writer.TryWrite(new Request(player, [new ChunkKey(x, y, z)], true, state, revision, id, radius,
+            Forward: forward)))
         {
             Console.Error.WriteLine($"Chunk request queue is full; deferred area for player {player.Id}.");
-            SendAreaComplete(player, id);
+            SendAreaComplete(player, id, false);
         }
     }
 
-    private static void SendAreaComplete(NetworkPlayer player, int id)
+    private static void SendAreaComplete(NetworkPlayer player, int id, bool success)
     {
-        var data = new byte[sizeof(int)];
-        BinaryPrimitives.WriteInt32LittleEndian(data, id);
-        player.Stream.SendPacket(new NetworkPacket(ChunkBatchProtocol.AreaCode, data));
+        player.Stream.SendPacket(new NetworkPacket(ChunkBatchProtocol.AreaCode, ChunkBatchProtocol.WriteAreaResult(id, success)));
     }
 
     private async Task ProcessRequests()
     {
         await foreach (var request in requests.Reader.ReadAllAsync())
         {
+            bool success = false;
             try
             {
                 if (request.Area == null) Process(request);
@@ -106,14 +110,17 @@ public sealed class ChunkRequestService
                     for (int dx = -request.Radius; dx <= request.Radius; dx++)
                     for (int dz = -request.Radius; dz <= request.Radius; dz++)
                     for (int dy = -request.Radius; dy <= request.Radius; dy++)
-                        keys.Add(new ChunkKey(center.X + dx, center.Y + dy, center.Z + dz));
+                    {
+                        if (ChunkView.IsVisible((center.X + dx, center.Y + dy, center.Z + dz),
+                                (center.X, center.Y, center.Z), request.Forward))
+                            keys.Add(new ChunkKey(center.X + dx, center.Y + dy, center.Z + dz));
+                    }
                     keys.Sort((a, b) =>
                     {
                         long Distance(ChunkKey c) => (long)(c.X - center.X) * (c.X - center.X) +
                             (long)(c.Y - center.Y) * (c.Y - center.Y) + (long)(c.Z - center.Z) * (c.Z - center.Z);
                         return Distance(a).CompareTo(Distance(b));
                     });
-                    var empty = new List<ChunkKey>();
                     var progress = Stopwatch.StartNew();
                     void SendProgressIfDue()
                     {
@@ -123,39 +130,26 @@ public sealed class ChunkRequestService
                         request.Player.Stream.SendPacket(new NetworkPacket(ChunkBatchProtocol.AreaProgressCode, data));
                         progress.Restart();
                     }
+                    success = true;
                     for (int i = 0; i < keys.Count && request.Player.Connected &&
                          Volatile.Read(ref request.Area.Revision) == request.Revision;)
                     {
-                        int count = i == 0 ? 1 : Math.Min(ChunkBatchProtocol.MaxChunks, keys.Count - i);
+                        int count = i == 0 ? 1 : Math.Min(ChunkBatchProtocol.AreaGroupSize, keys.Count - i);
                         var group = keys.Skip(i).Take(count)
-                            .Where(key => !blockInteractions.HasSentChunk(request.Player, key.X, key.Y, key.Z)).ToArray();
-                        if (group.Length > 0) Process(new Request(request.Player, group, true, request.Area, request.Revision), empty);
+                            .Where(key =>
+                            {
+                                int distance = Math.Max(Math.Abs(key.X - center.X),
+                                    Math.Max(Math.Abs(key.Y - center.Y), Math.Abs(key.Z - center.Z)));
+                                byte current = blockInteractions.SentChunkCellSize(request.Player, key.X, key.Y, key.Z);
+                                byte desired = ChunkView.LodCellSizeWithHysteresis(distance,
+                                    request.Player.RenderDistance, current);
+                                return !blockInteractions.HasSentChunk(request.Player, key.X, key.Y, key.Z, desired);
+                            }).ToArray();
+                        if (group.Length > 0 && !Process(new Request(request.Player, group, true, request.Area,
+                            request.Revision, Center: center)))
+                            success = false;
                         SendProgressIfDue();
                         i += count;
-                    }
-                    for (int i = 0; i < empty.Count && request.Player.Connected &&
-                         Volatile.Read(ref request.Area.Revision) == request.Revision; i += ChunkBatchProtocol.MaxEmptyChunks)
-                    {
-                        var candidates = empty.Skip(i).Take(ChunkBatchProtocol.MaxEmptyChunks).ToArray();
-                        blockInteractions.SendChunks(request.Player, register =>
-                        {
-                            // Recheck and register under the same lock as block updates so a deferred
-                            // empty snapshot cannot overwrite a newer update or miss fluid activation.
-                            var confirmed = new List<ChunkKey>(candidates.Length);
-                            for (int offset = 0; offset < candidates.Length &&
-                                 Volatile.Read(ref request.Area.Revision) == request.Revision; offset += ChunkBatchProtocol.MaxChunks)
-                            {
-                                var group = candidates.Skip(offset).Take(ChunkBatchProtocol.MaxChunks)
-                                    .Where(key => !blockInteractions.HasSentChunk(request.Player, key.X, key.Y, key.Z)).ToArray();
-                                if (group.Length > 0)
-                                    Process(new Request(request.Player, group, true, request.Area, request.Revision), confirmed);
-                                SendProgressIfDue();
-                            }
-                            if (confirmed.Count == 0 || Volatile.Read(ref request.Area.Revision) != request.Revision) return;
-                            request.Player.Stream.SendPacket(new NetworkPacket(ChunkBatchProtocol.EmptyChunksCode,
-                                ChunkBatchProtocol.WriteEmptyChunks(confirmed.Select(key => (key.X, key.Y, key.Z)).ToArray())));
-                            foreach (var key in confirmed) register(key.X, key.Y, key.Z, []);
-                        });
                     }
                 }
             }
@@ -163,6 +157,7 @@ public sealed class ChunkRequestService
                 DbUpdateException or SqliteException or InvalidOperationException or ArgumentException or
                 NotSupportedException)
             {
+                success = false;
                 Console.Error.WriteLine($"Failed to load chunk batch for player {request.Player.Id}: {exception.Message}");
             }
             finally
@@ -170,7 +165,7 @@ public sealed class ChunkRequestService
                 if (request.Area != null && request.Player.Connected &&
                     Volatile.Read(ref request.Area.Revision) == request.Revision)
                 {
-                    try { SendAreaComplete(request.Player, request.Id); }
+                    try { SendAreaComplete(request.Player, request.Id, success); }
                     catch (IOException exception) { Console.Error.WriteLine($"Chunk completion failed: {exception.Message}"); }
                     catch (ObjectDisposedException exception) { Console.Error.WriteLine($"Chunk completion failed: {exception.Message}"); }
                 }
@@ -178,8 +173,9 @@ public sealed class ChunkRequestService
         }
     }
 
-    private void Process(Request request, List<ChunkKey>? deferredEmpty = null)
+    private bool Process(Request request)
     {
+        bool complete = true;
         using var context = dbFactory.CreateDbContext();
         var prepared = new List<(ChunkKey chunk, int id)>(request.Chunks.Length);
         var xs = request.Chunks.Select(key => key.X).Distinct().ToArray();
@@ -193,8 +189,8 @@ public sealed class ChunkRequestService
             storedIds.TryAdd(new ChunkKey(value.X, value.Y, value.Z), value.Id);
         foreach (var chunk in request.Chunks)
         {
-            if (request.Area != null && Volatile.Read(ref request.Area.Revision) != request.Revision) return;
-            if (!InRange(request.Player, chunk)) continue;
+            if (request.Area != null && Volatile.Read(ref request.Area.Revision) != request.Revision) return false;
+            if (!InRange(request, chunk)) { complete = false; continue; }
             if (storedIds.TryGetValue(chunk, out int existingId))
             {
                 prepared.Add((chunk, existingId));
@@ -202,7 +198,7 @@ public sealed class ChunkRequestService
             }
             lock (chunkLocks[(int)((uint)chunk.GetHashCode() % (uint)chunkLocks.Length)])
             {
-                if (!InRange(request.Player, chunk)) continue;
+                if (!InRange(request, chunk)) { complete = false; continue; }
                 var storedChunk = context.Chunks.AsNoTracking().FirstOrDefault(value =>
                     value.X == chunk.X && value.Y == chunk.Y && value.Z == chunk.Z);
                 if (storedChunk == null)
@@ -223,7 +219,7 @@ public sealed class ChunkRequestService
                 .Select(block => new
                 {
                     ChunkId = EF.Property<int?>(block, "ChunkId") ?? 0,
-                    Block = new SurfaceBlock(block.X, block.Y, block.Z, block.Type, block.Health)
+                    Block = new SurfaceBlock(block.X, block.Y, block.Z, block.Type, block.Health, true)
                 }).ToList().ToLookup(item => item.ChunkId, item => item.Block);
             var preparedIds = prepared.ToDictionary(item => item.chunk, item => item.id);
             var neighborKeys = prepared.SelectMany(item => Faces.Select(face =>
@@ -244,7 +240,7 @@ public sealed class ChunkRequestService
                 .Select(block => new
                 {
                     ChunkId = EF.Property<int?>(block, "ChunkId")!.Value,
-                    Block = new SurfaceBlock(block.X, block.Y, block.Z, block.Type, block.Health)
+                    Block = new SurfaceBlock(block.X, block.Y, block.Z, block.Type, block.Health, true)
                 }).ToList().ToLookup(item => item.ChunkId, item => item.Block);
             var depthPositions = prepared.ToDictionary(item => item.id, _ => new HashSet<(int x, int y, int z)>());
             foreach (var (key, id) in preparedIds.Concat(neighbors))
@@ -263,7 +259,7 @@ public sealed class ChunkRequestService
             bool MissingNeighbor(ChunkKey chunk, int x, int y, int z)
             {
                 var key = new ChunkKey(chunk.X + x, chunk.Y + y, chunk.Z + z);
-                return !preparedIds.ContainsKey(key) && !neighbors.ContainsKey(key);
+                return request.Area == null && !preparedIds.ContainsKey(key) && !neighbors.ContainsKey(key);
             }
             var depthIds = prepared.Where(item => depthPositions[item.id].Count > 0 ||
                 Faces.Any(face => MissingNeighbor(item.chunk, face.x, face.y, face.z)))
@@ -273,7 +269,7 @@ public sealed class ChunkRequestService
                 .Select(block => new
                 {
                     ChunkId = EF.Property<int?>(block, "ChunkId")!.Value,
-                    Block = new SurfaceBlock(block.X, block.Y, block.Z, block.Type, block.Health)
+                    Block = new SurfaceBlock(block.X, block.Y, block.Z, block.Type, block.Health, false)
                 }).ToList().ToLookup(item => item.ChunkId, item => item.Block);
             var cutoutTypes = blockRegistry.CutoutTypes;
             var emptySurfaceIds = prepared.Where(item => !surfaceBlocks.Contains(item.id))
@@ -284,22 +280,32 @@ public sealed class ChunkRequestService
                     .Where(block => emptySurfaceIds.Contains(EF.Property<int?>(block, "ChunkId")!.Value))
                     .Select(block => EF.Property<int?>(block, "ChunkId")!.Value)
                     .Distinct().ToHashSet();
-            var snapshots = new List<byte[]>(ChunkBatchProtocol.MaxChunks);
-            var coordinates = new List<(ChunkKey key, List<BlockInteractionService.SnapshotDamage> damage)>(ChunkBatchProtocol.MaxChunks);
+            var snapshots = new List<byte[]>(ChunkBatchProtocol.MaxResponseChunks);
+            var coordinates = new List<(ChunkKey key, List<BlockInteractionService.SnapshotDamage> damage, byte cellSize)>(ChunkBatchProtocol.MaxResponseChunks);
             int packetSize = 1;
             void Flush()
             {
                 if (snapshots.Count == 0) return;
                 request.Player.Stream.SendPacket(new NetworkPacket(ChunkBatchProtocol.ResponseCode,
                     ChunkBatchProtocol.WriteResponse(snapshots)));
-                foreach (var (key, damage) in coordinates) register(key.X, key.Y, key.Z, damage);
+                foreach (var (key, damage, cellSize) in coordinates) register(key.X, key.Y, key.Z, damage, cellSize);
                 snapshots.Clear();
                 coordinates.Clear();
                 packetSize = 1;
             }
             foreach (var (chunk, chunkId) in prepared)
             {
-                if (!InRange(request.Player, chunk)) continue;
+                if (request.Area != null && Volatile.Read(ref request.Area.Revision) != request.Revision)
+                {
+                    complete = false;
+                    break;
+                }
+                if (!InRange(request, chunk)) { complete = false; continue; }
+                int chunkDistance = request.Area == null ? 0 : Math.Max(Math.Abs(chunk.X - request.Center.X),
+                    Math.Max(Math.Abs(chunk.Y - request.Center.Y), Math.Abs(chunk.Z - request.Center.Z)));
+                byte previousCellSize = blockInteractions.SentChunkCellSize(request.Player, chunk.X, chunk.Y, chunk.Z);
+                byte cellSize = request.Area == null ? (byte)1 : ChunkView.LodCellSizeWithHysteresis(
+                    chunkDistance, request.Player.RenderDistance, previousCellSize);
                 var blocks = surfaceBlocks[chunkId].ToList();
                 bool leftMissing = MissingNeighbor(chunk, -1, 0, 0), rightMissing = MissingNeighbor(chunk, 1, 0, 0);
                 bool belowMissing = MissingNeighbor(chunk, 0, -1, 0), aboveMissing = MissingNeighbor(chunk, 0, 1, 0);
@@ -341,19 +347,27 @@ public sealed class ChunkRequestService
                         }
                         foreach (var block in context.Blocks.AsNoTracking()
                             .Where(block => EF.Property<int?>(block, "ChunkId") == chunkId && !block.Surface)
-                            .Select(block => new SurfaceBlock(block.X, block.Y, block.Z, block.Type, block.Health)))
+                            .Select(block => new SurfaceBlock(block.X, block.Y, block.Z, block.Type, block.Health, false)))
                             if (positions.Contains((block.X, block.Y, block.Z)) && visible.Add((block.X, block.Y, block.Z)))
                                 blocks.Add(block);
                     }
                 }
-                if (deferredEmpty != null && blocks.Count == 0)
+                if (blocks.Count == 0)
                 {
-                    deferredEmpty.Add(chunk);
+                    if (previousCellSize != 0)
+                    {
+                        var empty = new ChunkData { X = chunk.X, Y = chunk.Y, Z = chunk.Z,
+                            Size = WorldSettings.ChunkSize, LodCellSize = cellSize }.Serialize();
+                        request.Player.Stream.SendPacket(new NetworkPacket(1, empty));
+                    }
+                    register(chunk.X, chunk.Y, chunk.Z, [], cellSize);
                     continue;
                 }
-                var damage = blocks.Where(block => block.Health != 20 && block.Health > 0)
-                    .Select(block => new BlockInteractionService.SnapshotDamage(block.X, block.Y, block.Z, block.Type, block.Health))
-                    .ToList();
+                var damage = cellSize == 1
+                    ? blocks.Where(block => block.Health != 20 && block.Health > 0)
+                        .Select(block => new BlockInteractionService.SnapshotDamage(block.X, block.Y, block.Z, block.Type, block.Health, block.Surface))
+                        .ToList()
+                    : new List<BlockInteractionService.SnapshotDamage>();
                 var typeIndices = new Dictionary<string, byte>(StringComparer.Ordinal);
                 var typeList = new List<string>();
                 var blockData = new List<BlockData>(blocks.Count);
@@ -365,7 +379,7 @@ public sealed class ChunkRequestService
                         typeIndices.Add(block.Type, typeIndex);
                         typeList.Add(block.Type);
                     }
-                    blockData.Add(new BlockData { X = block.X, Y = block.Y, Z = block.Z, T = typeIndex });
+                    blockData.Add(new BlockData { X = block.X, Y = block.Y, Z = block.Z, T = typeIndex, Surface = block.Surface });
                 }
 
                 var data = new ChunkData
@@ -374,31 +388,80 @@ public sealed class ChunkRequestService
                     Y = chunk.Y,
                     Z = chunk.Z,
                     Size = WorldSettings.ChunkSize,
+                    LodCellSize = cellSize,
                     Blocks = [.. blockData],
                     TypeSet = [.. typeList]
-                }.Serialize();
+};
+                if (cellSize > 1) ChunkView.Downsample(data, cellSize);
+                byte[] serialized = data.Serialize();
                 if (!request.Bulk)
                 {
-                    request.Player.Stream.SendPacket(new NetworkPacket(1, data));
-                    register(chunk.X, chunk.Y, chunk.Z, damage);
+                    request.Player.Stream.SendPacket(new NetworkPacket(1, serialized));
+                    register(chunk.X, chunk.Y, chunk.Z, damage, cellSize);
                     continue;
                 }
-                if (data.Length + 5 > ushort.MaxValue)
+                if (serialized.Length + 5 > ushort.MaxValue)
                 {
                     Flush();
-                    if (data.Length > ushort.MaxValue)
+                    if (serialized.Length > ushort.MaxValue)
                         throw new InvalidOperationException($"Chunk ({chunk.X}, {chunk.Y}, {chunk.Z}) exceeds the packet limit.");
-                    request.Player.Stream.SendPacket(new NetworkPacket(1, data));
-                    register(chunk.X, chunk.Y, chunk.Z, damage);
+                    request.Player.Stream.SendPacket(new NetworkPacket(1, serialized));
+                    register(chunk.X, chunk.Y, chunk.Z, damage, cellSize);
                     continue;
                 }
-                if (packetSize + sizeof(int) + data.Length > ushort.MaxValue) Flush();
-                snapshots.Add(data);
-                coordinates.Add((chunk, damage));
-                packetSize += sizeof(int) + data.Length;
+                if (packetSize + sizeof(int) + serialized.Length > ushort.MaxValue ||
+                    snapshots.Count == ChunkBatchProtocol.MaxResponseChunks) Flush();
+                snapshots.Add(serialized);
+                coordinates.Add((chunk, damage, cellSize));
+                packetSize += sizeof(int) + serialized.Length;
             }
             Flush();
+
+            if (request.Area != null && Volatile.Read(ref request.Area.Revision) == request.Revision)
+            {
+                var targets = new Dictionary<ChunkKey, HashSet<(int x, int y, int z)>>();
+                foreach (var (key, id) in preparedIds)
+                foreach (var block in surfaceBlocks[id])
+                foreach (var face in Faces)
+                {
+                    int x = block.X + face.x, y = block.Y + face.y, z = block.Z + face.z;
+                    if (x >= 0 && x < WorldSettings.ChunkSize && y >= 0 && y < WorldSettings.ChunkSize &&
+                        z >= 0 && z < WorldSettings.ChunkSize) continue;
+                    var target = new ChunkKey(key.X + (x < 0 ? -1 : x >= WorldSettings.ChunkSize ? 1 : 0),
+                        key.Y + (y < 0 ? -1 : y >= WorldSettings.ChunkSize ? 1 : 0),
+                        key.Z + (z < 0 ? -1 : z >= WorldSettings.ChunkSize ? 1 : 0));
+                    if (!neighbors.ContainsKey(target) ||
+                        !blockInteractions.HasSentChunk(request.Player, target.X, target.Y, target.Z)) continue;
+                    if (!targets.TryGetValue(target, out var positions)) targets[target] = positions = [];
+                    positions.Add(((x + WorldSettings.ChunkSize) % WorldSettings.ChunkSize,
+                        (y + WorldSettings.ChunkSize) % WorldSettings.ChunkSize,
+                        (z + WorldSettings.ChunkSize) % WorldSettings.ChunkSize));
+                }
+                var targetIds = targets.Keys.ToDictionary(key => neighbors[key]);
+                var ids = targetIds.Keys.ToArray();
+                if (ids.Length > 0)
+                {
+                    var targetXs = targets.Values.SelectMany(positions => positions).Select(position => position.x).Distinct().ToArray();
+                    var targetYs = targets.Values.SelectMany(positions => positions).Select(position => position.y).Distinct().ToArray();
+                    var targetZs = targets.Values.SelectMany(positions => positions).Select(position => position.z).Distinct().ToArray();
+                    foreach (var item in context.Blocks.AsNoTracking()
+                        .Where(block => ids.Contains(EF.Property<int?>(block, "ChunkId")!.Value) && !block.Surface &&
+                            targetXs.Contains(block.X) && targetYs.Contains(block.Y) && targetZs.Contains(block.Z) &&
+                            (block.X == 0 || block.X == WorldSettings.ChunkSize - 1 ||
+                             block.Y == 0 || block.Y == WorldSettings.ChunkSize - 1 ||
+                             block.Z == 0 || block.Z == WorldSettings.ChunkSize - 1))
+                        .Select(block => new { Id = EF.Property<int?>(block, "ChunkId")!.Value,
+                            block.X, block.Y, block.Z, block.Type, block.Health }))
+                    {
+                        var target = targetIds[item.Id];
+                        if (targets[target].Contains((item.X, item.Y, item.Z)))
+                            blockInteractions.SendDepthBlock(request.Player, target.X, target.Y, target.Z,
+                                new(item.X, item.Y, item.Z, item.Type, item.Health));
+                    }
+                }
+            }
         });
+        return complete;
     }
 
     private static int StoreGeneratedChunk(GameContext context, ChunkKey chunk, List<Block> blocks)
@@ -466,6 +529,25 @@ public sealed class ChunkRequestService
             return Math.Abs((long)chunk.X - centerX) <= WorldSettings.MaxRenderDistance &&
                 Math.Abs((long)chunk.Y - centerY) <= WorldSettings.MaxRenderDistance &&
                 Math.Abs((long)chunk.Z - centerZ) <= WorldSettings.MaxRenderDistance;
+        }
+    }
+
+    private static bool InRange(Request request, ChunkKey chunk)
+    {
+        if (request.Area == null) return InRange(request.Player, chunk);
+        lock (Server.SyncRoot)
+        {
+            var player = request.Player;
+            if (!player.Connected || player.Player == null || !player.HasTransform) return false;
+            int x = (int)Math.Floor(player.Transform.PositionX / WorldSettings.ChunkSize);
+            int y = (int)Math.Floor(player.Transform.PositionY / WorldSettings.ChunkSize);
+            int z = (int)Math.Floor(player.Transform.PositionZ / WorldSettings.ChunkSize);
+            return Math.Abs((long)request.Center.X - x) <= 1 &&
+                Math.Abs((long)request.Center.Y - y) <= 1 &&
+                Math.Abs((long)request.Center.Z - z) <= 1 &&
+                Math.Abs((long)chunk.X - x) <= WorldSettings.MaxRenderDistance + 1 &&
+                Math.Abs((long)chunk.Y - y) <= WorldSettings.MaxRenderDistance + 1 &&
+                Math.Abs((long)chunk.Z - z) <= WorldSettings.MaxRenderDistance + 1;
         }
     }
 }

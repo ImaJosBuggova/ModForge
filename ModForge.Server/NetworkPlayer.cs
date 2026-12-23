@@ -28,7 +28,7 @@ public class NetworkPlayer
     public bool Connected => Client.Connected;
     public bool HasTransform { get; set; }
     public PlayerTransformData Transform { get; set; } = new();
-    public int RenderDistance { get; internal set; } = WorldSettings.MinRenderDistance;
+    public int RenderDistance { get; internal set; } = WorldSettings.MinProtocolDistance;
     public byte SelectedHotbarSlot { get; internal set; }
     public string HeldItemId { get; internal set; } = "";
     public HashSet<int> VisiblePlayers { get; } = [];

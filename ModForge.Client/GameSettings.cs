@@ -14,7 +14,7 @@ public enum WindowMode { Windowed, Borderless, Fullscreen }
 
 public class GameSettings
 {
-    public const float DefaultSensitivity = 0.003f;
+    public const float DefaultSensitivity = 0.002f;
     public const float MinSensitivity = 0.0005f;
     public const float MaxSensitivity = 0.01f;
     public const string DefaultUsername = "Player";
@@ -22,11 +22,13 @@ public class GameSettings
     public const int DefaultMaxClientUps = 30;
     public const int MaxClientUpsLimit = 120;
     public const int DefaultMaxFps = 120;
+    public const int DefaultUpdateDistance = 15;
     public static ReadOnlySpan<int> UpsOptions => [20, 30, 45];
     public static ReadOnlySpan<int> FpsOptions => [30, 60, 120];
 
     public float MouseSensitivity { get; set; } = DefaultSensitivity;
     public int RenderDistance { get; set; } = WorldSettings.MinRenderDistance;
+    public int UpdateDistance { get; set; } = DefaultUpdateDistance;
     public int ResolutionWidth { get; set; } = 1920;
     public int ResolutionHeight { get; set; } = 1080;
     public WindowMode WindowMode { get; set; } = WindowMode.Windowed;
@@ -52,6 +54,12 @@ public class GameSettings
         return nearest;
     }
     public bool VSync { get; set; } = true;
+    private int antiAliasingSamples;
+    public int AntiAliasingSamples
+    {
+        get => antiAliasingSamples;
+        set => antiAliasingSamples = value is 2 or 4 or 8 ? value : 0;
+    }
     private bool ambientOcclusion = true;
     public bool AmbientOcclusion
     {
@@ -125,6 +133,7 @@ public class GameSettings
             Current.MouseSensitivity = float.IsFinite(Current.MouseSensitivity)
                 ? Math.Clamp(Current.MouseSensitivity, MinSensitivity, MaxSensitivity) : DefaultSensitivity;
             Current.RenderDistance = Math.Clamp(Current.RenderDistance, WorldSettings.MinRenderDistance, WorldSettings.MaxRenderDistance);
+            Current.UpdateDistance = Math.Clamp(Current.UpdateDistance, WorldSettings.MinRenderDistance, WorldSettings.MaxRenderDistance);
             if (Current.ResolutionWidth is < 640 or > 7680 || Current.ResolutionHeight is < 360 or > 4320)
             {
                 Current.ResolutionWidth = 1920;

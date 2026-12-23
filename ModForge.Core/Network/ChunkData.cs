@@ -14,5 +14,6 @@ public class ChunkData : NetworkData
     public int Y { get; set; }
     public int Z { get; set; }
     public byte Size { get; set; }
+    public byte LodCellSize { get; set; } = 1;
     public BlockData[] Blocks { get; set; } = [];
 }   

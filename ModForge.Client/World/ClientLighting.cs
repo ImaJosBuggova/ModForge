@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 using ModForge.Client.Blocks;
@@ -14,7 +15,8 @@ internal sealed class ClientLighting(GameScene scene)
     private readonly Dictionary<(int x, int z), SortedSet<int>> columns = new();
     private readonly Dictionary<Block, (LightSource light, Vector3 linearColor)> sources = new();
     private readonly Dictionary<(int x, int y, int z), HashSet<Block>> sourceChunks = new();
-    private readonly Dictionary<(int x, int y, int z), byte[]> skySections = new();
+    // Concurrent because mesh workers sample light in parallel; everything else is only read by them.
+    private readonly ConcurrentDictionary<(int x, int y, int z), byte[]> skySections = new();
 
     public void TrimSky((int x, int y, int z) center, int radius)
     {
@@ -27,7 +29,7 @@ internal sealed class ClientLighting(GameScene scene)
             int z = (int)Math.Floor((double)section.z / sectionsPerChunk);
             if (Math.Abs((long)x - center.x) > keep || Math.Abs((long)y - center.y) > keep ||
                 Math.Abs((long)z - center.z) > keep)
-                skySections.Remove(section);
+                skySections.TryRemove(section, out _);
         }
     }
 
@@ -42,7 +44,7 @@ internal sealed class ClientLighting(GameScene scene)
         int maxY = (chunk.y + 1) * sectionsPerChunk - 1 + reach;
         foreach (var key in new List<(int x, int y, int z)>(skySections.Keys))
             if (key.x >= minX && key.x <= maxX && key.z >= minZ && key.z <= maxZ && key.y <= maxY)
-                skySections.Remove(key);
+                skySections.TryRemove(key, out _);
     }
 
     public void Add(Block block)

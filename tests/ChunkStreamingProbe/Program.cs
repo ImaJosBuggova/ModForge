@@ -12,6 +12,42 @@ static void Check(bool condition, string message)
     if (!condition) throw new Exception(message);
 }
 
+Check(ChunkView.LodCellSize(10, 20) == 1 && ChunkView.LodCellSize(11, 20) == 2 &&
+    ChunkView.LodCellSize(16, 20) == 4 &&
+    ChunkView.LodCellSize(20, 20) == 4 && ChunkView.LodCellSize(6, 12) == 1 &&
+    ChunkView.LodCellSize(7, 12) == 2 && ChunkView.LodCellSize(3, 2) == 1,
+    "shared LOD distance mapping is incorrect");
+Check(ChunkView.LodCellSizeWithHysteresis(10, 20, 1) == 1 &&
+    ChunkView.LodCellSizeWithHysteresis(12, 20, 1) == 1 &&
+    ChunkView.LodCellSizeWithHysteresis(14, 20, 2) == 2 &&
+    ChunkView.LodCellSizeWithHysteresis(18, 20, 2) == 4,
+    "LOD hysteresis did not delay outward downgrades");
+var representative = new ChunkData
+{
+    Size = 16, TypeSet = ["Probe.Hidden", "Probe.Surface"],
+    Blocks = [new BlockData { X = 0, Surface = false }, new BlockData { X = 1, T = 1, Surface = true }]
+};
+ChunkView.Downsample(representative, 2);
+Check(representative.Blocks.Length == 1 && representative.Blocks[0].X == 0 &&
+    representative.TypeSet[representative.Blocks[0].T] == "Probe.Surface" && representative.LodCellSize == 2,
+    "LOD did not preserve occupancy and prefer the common visible surface type");
+var fullDetail = new ChunkData
+{
+    Size = 16, TypeSet = ["Probe.Surface"],
+    Blocks = (from y in Enumerable.Range(0, 16) from z in Enumerable.Range(0, 16) from x in Enumerable.Range(0, 16)
+        select new BlockData { X = (byte)x, Y = (byte)y, Z = (byte)z }).ToArray()
+};
+int fullPayload = fullDetail.Serialize().Length;
+var coarseDetail = new ChunkData();
+coarseDetail.Deserialize(fullDetail.Serialize());
+ChunkView.Downsample(coarseDetail, 16);
+int coarsePayload = coarseDetail.Serialize().Length;
+int fullVertices = 6 * 16 * 16 * 6;
+int coarseVertices = 6 * 6;
+Check(coarseDetail.Blocks.Length == 1 && coarsePayload < fullPayload && coarseVertices < fullVertices,
+    "16-cell LOD did not reduce a full solid chunk");
+Console.WriteLine($"LOD16 payload {fullPayload}->{coarsePayload} bytes ({100.0 * (1 - coarsePayload / (double)fullPayload):F1}% less), vertices {fullVertices}->{coarseVertices} ({100.0 * (1 - coarseVertices / (double)fullVertices):F1}% less)");
+
 if (args.Contains("--benchmark"))
 {
     StreamingBenchmark.Run();
@@ -59,10 +95,10 @@ try
         }
     }
     const int count = 12;
-    for (int i = 0; i < count; i++)
-        Check(requests.TryQueue(networkPlayer, new ChunkRequestData { X = 0, Y = 0, Z = 0 }), "request rejected");
-    for (int i = 0; i < count; i++)
-        Check(ReadSnapshot().Blocks.Length == 0, "empty snapshot contained blocks");
+    Check(requests.TryQueue(networkPlayer, new ChunkRequestData { X = 0, Y = 0, Z = 0 }), "request rejected");
+    Check(SpinWait.SpinUntil(() => interactions.HasSentChunk(networkPlayer, 0, 0, 0), 15000),
+        "empty chunk was not registered");
+    Check(!peer.GetStream().DataAvailable, "empty chunk was sent");
     Check(generator.Calls == 1, "same chunk was generated more than once");
     using (var context = factory.CreateDbContext())
     {
@@ -182,6 +218,7 @@ try
     using var areaSocket = listener.AcceptTcpClient();
     var areaPlayer = new NetworkPlayer(areaSocket)
         { Player = player, HasTransform = true, Transform = new PlayerTransformData() };
+    Server.Players.TryAdd(areaPlayer, 0);
     areaPeer.GetStream().ReadTimeout = 30000;
     var streamingTime = System.Diagnostics.Stopwatch.StartNew();
     generator.PauseChunk = (2, 2, 2);
@@ -189,38 +226,40 @@ try
     try
     {
         Check(generator.FarChunkReached.Wait(TimeSpan.FromSeconds(15)), "area did not reach far chunk");
+        Check(interactions.HasSentChunk(areaPlayer, 0, 1, 0), "empty chunk was not subscribed while area loads");
         using var context = factory.CreateDbContext();
         var chunk = context.Chunks.Single(value => value.X == 0 && value.Y == 1 && value.Z == 0);
         chunk.Blocks.Add(new Block { X = 1, Y = 1, Z = 1, Type = "Probe.Late", Surface = true, Health = 20 });
         context.SaveChanges();
+        typeof(BlockInteractionService).GetMethod("Broadcast", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic,
+            [typeof((int, int, int)), typeof(BlockInteractionUpdate)])!
+            .Invoke(interactions, [(0, 1, 0), new BlockInteractionUpdate(1, 17, 1, "Probe.Late", 20)]);
     }
     finally
     {
         generator.ResumeFarChunk.Set();
     }
     var receivedArea = new List<(int x, int y, int z)>();
-    var emptyArea = new List<(int x, int y, int z)>();
-    bool sawEmptyPacket = false;
+    bool receivedLateUpdate = false;
     while (true)
     {
         var packet = areaPeer.GetStream().HandlePacket() ?? throw new Exception("area response missing");
         if (packet.Code == ChunkBatchProtocol.AreaCode)
         {
-            Check(packet.Data.Length == 4 && BinaryPrimitives.ReadInt32LittleEndian(packet.Data) == 42,
+            Check(ChunkBatchProtocol.TryReadAreaResult(packet.Data, out int id, out bool success) && id == 42 && success,
                 "incorrect area completion");
             break;
         }
-        if (packet.Code == ChunkBatchProtocol.EmptyChunksCode)
+        Check(packet.Code != ChunkBatchProtocol.EmptyChunksCode, "empty area coordinates were sent");
+        if (packet.Code == BlockInteractionProtocol.UpdateCode)
         {
-            Check(!sawEmptyPacket && ChunkBatchProtocol.TryReadEmptyChunks(packet.Data, out _),
-                "small area must send one valid empty coordinate packet");
-            ChunkBatchProtocol.TryReadEmptyChunks(packet.Data, out var empty);
-            emptyArea.AddRange(empty);
-            sawEmptyPacket = true;
+            Check(BlockInteractionProtocol.TryReadUpdate(packet.Data, out var value) && value != null,
+                "invalid block update");
+            if (value!.X == 1 && value.Y == 17 && value.Z == 1 && value.Type == "Probe.Late")
+                receivedLateUpdate = true;
             continue;
         }
         if (packet.Code != ChunkBatchProtocol.ResponseCode) continue;
-        Check(!sawEmptyPacket, "non-empty snapshots must precede the empty packet");
         Check(ChunkBatchProtocol.TryReadResponse(packet.Data, out var areaSnapshots) &&
             areaSnapshots.Length <= ChunkBatchProtocol.MaxChunks, "invalid area response batch");
         if (receivedArea.Count == 0)
@@ -233,18 +272,60 @@ try
             receivedArea.Add((data.X, data.Y, data.Z));
         }
     }
-    Check(sawEmptyPacket && receivedArea.Count + emptyArea.Count == 125 &&
-        receivedArea.Concat(emptyArea).Distinct().Count() == 125, "area request omitted or repeated chunks");
-    Check(receivedArea.Contains((0, 1, 0)) && !emptyArea.Contains((0, 1, 0)),
-        "changed deferred empty chunk was not rechecked before sending");
+    Check(receivedArea.Distinct().Count() == receivedArea.Count, "area repeated chunks");
+    Check(receivedLateUpdate, "block update to empty chunk was not delivered");
+    for (int x = -2; x <= 2; x++)
+    for (int y = -2; y <= 2; y++)
+    for (int z = -2; z <= 2; z++)
+        Check(interactions.HasSentChunk(areaPlayer, x, y, z), "area omitted a subscription");
     Console.WriteLine($"Initial 125-chunk area: {streamingTime.ElapsedMilliseconds} ms");
     requests.QueueArea(areaPlayer, 43, 0, 0, 0, 2);
     var repeatedArea = areaPeer.GetStream().HandlePacket() ?? throw new Exception("repeat area response missing");
     Check(repeatedArea.Code == ChunkBatchProtocol.AreaCode &&
-        BinaryPrimitives.ReadInt32LittleEndian(repeatedArea.Data) == 43,
+        ChunkBatchProtocol.TryReadAreaResult(repeatedArea.Data, out int repeatId, out bool repeatSuccess) &&
+        repeatId == 43 && repeatSuccess,
         "already sent chunks were sent again");
     Check(!ChunkBatchProtocol.TryReadAreaRequest([0], out _, out _, out _, out _, out _),
         "truncated area request accepted");
+    Check(!ChunkBatchProtocol.TryReadAreaResult([0, 0, 0, 0, 2], out _, out _) &&
+        !ChunkBatchProtocol.TryReadAreaResult([0], out _, out _), "invalid area result accepted");
+    interactions.ChunkSent(areaPlayer, 3, 0, 0);
+    requests.QueueArea(areaPlayer, 48, 0, 0, 0, 2, 3);
+    var retainedArea = areaPeer.GetStream().HandlePacket() ?? throw new Exception("retained area response missing");
+    Check(retainedArea.Code == ChunkBatchProtocol.AreaCode &&
+        ChunkBatchProtocol.TryReadAreaResult(retainedArea.Data, out int retainedId, out bool retainedSuccess) &&
+        retainedId == 48 && retainedSuccess && interactions.HasSentChunk(areaPlayer, 3, 0, 0),
+        "initial smaller request discarded a retained outer subscription");
+    requests.QueueArea(areaPlayer, 49, 0, 0, 0, 2);
+    var shrunkArea = areaPeer.GetStream().HandlePacket() ?? throw new Exception("shrunk area response missing");
+    Check(shrunkArea.Code == ChunkBatchProtocol.AreaCode &&
+        ChunkBatchProtocol.TryReadAreaResult(shrunkArea.Data, out int shrunkId, out bool shrunkSuccess) &&
+        shrunkId == 49 && shrunkSuccess && !interactions.HasSentChunk(areaPlayer, 3, 0, 0),
+        "shrinking the area retained an out-of-range subscription");
+    requests.QueueArea(areaPlayer, 50, 0, 0, 0, 2, resetSubscriptions: true);
+    bool resent = false;
+    while (true)
+    {
+        var packet = areaPeer.GetStream().HandlePacket() ?? throw new Exception("resynchronization response missing");
+        if (packet.Code == ChunkBatchProtocol.AreaCode)
+        {
+            Check(ChunkBatchProtocol.TryReadAreaResult(packet.Data, out int id, out bool success) && id == 50 && success,
+                "resynchronization failed");
+            break;
+        }
+        if (packet.Code == ChunkBatchProtocol.ResponseCode)
+        {
+            Check(ChunkBatchProtocol.TryReadResponse(packet.Data, out var snapshots), "invalid resynchronization snapshot");
+            resent |= snapshots.Length > 0;
+        }
+    }
+    Check(resent, "resynchronization did not resend existing snapshots");
+    requests.QueueArea(areaPlayer, 47, 21, 0, 0, 2);
+    var failedArea = areaPeer.GetStream().HandlePacket() ?? throw new Exception("failed area response missing");
+    Check(failedArea.Code == ChunkBatchProtocol.AreaCode &&
+        ChunkBatchProtocol.TryReadAreaResult(failedArea.Data, out int failedId, out bool failedSuccess) &&
+        failedId == 47 && !failedSuccess, "rejected area was reported as successful");
+    Server.Players.TryRemove(areaPlayer, out _);
 
     using var cancelledPeer = new TcpClient();
     cancelledPeer.Connect((IPEndPoint)listener.LocalEndpoint);
@@ -271,17 +352,12 @@ try
         var packet = cancelledPeer.GetStream().HandlePacket() ?? throw new Exception("replacement area response missing");
         if (packet.Code == ChunkBatchProtocol.AreaCode)
         {
-            Check(BinaryPrimitives.ReadInt32LittleEndian(packet.Data) == 46, "cancelled area reported completion");
+            Check(ChunkBatchProtocol.TryReadAreaResult(packet.Data, out int id, out bool success) && id == 46 && success,
+                "cancelled area reported completion");
             break;
         }
-        if (packet.Code == ChunkBatchProtocol.EmptyChunksCode)
-        {
-            Check(ChunkBatchProtocol.TryReadEmptyChunks(packet.Data, out var empty), "invalid replacement empty packet");
-            Check(empty.All(key => Math.Abs(key.x) <= 2 && Math.Abs(key.y) <= 2 && Math.Abs(key.z) <= 2),
-                "cancelled area sent stale empty coordinates");
-            replacementCoordinates.UnionWith(empty);
-        }
-        else if (packet.Code == ChunkBatchProtocol.ResponseCode)
+        Check(packet.Code != ChunkBatchProtocol.EmptyChunksCode, "replacement sent empty coordinates");
+        if (packet.Code == ChunkBatchProtocol.ResponseCode)
         {
             Check(ChunkBatchProtocol.TryReadResponse(packet.Data, out var snapshots), "invalid replacement snapshot");
             foreach (var snapshot in snapshots)
@@ -293,7 +369,11 @@ try
             }
         }
     }
-    Check(replacementCoordinates.Count == 125, "replacement area omitted chunks");
+    for (int x = -2; x <= 2; x++)
+    for (int y = -2; y <= 2; y++)
+    for (int z = -2; z <= 2; z++)
+        Check(interactions.HasSentChunk(cancelledPlayer, x, y, z), "replacement area omitted a subscription");
+    Check(!interactions.HasSentChunk(cancelledPlayer, 3, 0, 0), "cancelled area kept an out-of-range subscription");
 
     using (var context = factory.CreateDbContext())
         context.Database.ExecuteSqlRaw("""
@@ -310,18 +390,17 @@ try
     largePeer.GetStream().ReadTimeout = 120000;
     requests.QueueArea(largePlayer, 44, 0, 0, 0, 9);
     var largeCoordinates = new HashSet<(int x, int y, int z)>();
-    int emptyPackets = 0;
     while (true)
     {
         var packet = largePeer.GetStream().HandlePacket() ?? throw new Exception("large area response missing");
-        if (packet.Code == ChunkBatchProtocol.AreaCode) break;
-        if (packet.Code == ChunkBatchProtocol.EmptyChunksCode)
+        if (packet.Code == ChunkBatchProtocol.AreaCode)
         {
-            Check(ChunkBatchProtocol.TryReadEmptyChunks(packet.Data, out var empty), "invalid split empty packet");
-            emptyPackets++;
-            foreach (var key in empty) Check(largeCoordinates.Add(key), "duplicate empty coordinate");
+            Check(ChunkBatchProtocol.TryReadAreaResult(packet.Data, out int id, out bool success) && id == 44 && success,
+                "large area failed");
+            break;
         }
-        else if (packet.Code == ChunkBatchProtocol.ResponseCode)
+        Check(packet.Code != ChunkBatchProtocol.EmptyChunksCode, "large area sent empty coordinates");
+        if (packet.Code == ChunkBatchProtocol.ResponseCode)
         {
             Check(ChunkBatchProtocol.TryReadResponse(packet.Data, out var snapshots), "invalid large area snapshot");
             foreach (var snapshot in snapshots)
@@ -333,8 +412,52 @@ try
             }
         }
     }
-    Check(emptyPackets == 2 && largeCoordinates.Count == 19 * 19 * 19,
-        "large empty list was not split correctly");
+    for (int x = -9; x <= 9; x++)
+    for (int y = -9; y <= 9; y++)
+    for (int z = -9; z <= 9; z++)
+        Check(interactions.HasSentChunk(largePlayer, x, y, z), "large area omitted a subscription");
+
+    using (var context = factory.CreateDbContext())
+    {
+        var chunk = context.Chunks.Single(value => value.X == 5 && value.Y == 0 && value.Z == 0);
+        context.Blocks.RemoveRange(chunk.Blocks);
+        for (int y = 0; y < 16; y++)
+        for (int z = 0; z < 16; z++)
+        for (int x = 0; x < 16; x++)
+            chunk.Blocks.Add(new Block { X = (byte)x, Y = (byte)y, Z = (byte)z,
+                Type = "Probe.LOD", Surface = true, Health = 20 });
+        context.SaveChanges();
+    }
+    typeof(NetworkPlayer).GetProperty(nameof(NetworkPlayer.RenderDistance))!.SetValue(largePlayer, 9);
+    requests.QueueArea(largePlayer, 52, 0, 0, 0, 9, resetSubscriptions: true);
+    ChunkData? lodSnapshot = null;
+    while (true)
+    {
+        var packet = largePeer.GetStream().HandlePacket() ?? throw new Exception("LOD refresh response missing");
+        if (packet.Code == ChunkBatchProtocol.AreaCode)
+        {
+            Check(ChunkBatchProtocol.TryReadAreaResult(packet.Data, out int id, out bool success) && id == 52 && success,
+                "LOD refresh failed");
+            break;
+        }
+        if (packet.Code != ChunkBatchProtocol.ResponseCode) continue;
+        Check(ChunkBatchProtocol.TryReadResponse(packet.Data, out var snapshots), "invalid LOD batch");
+        foreach (var snapshot in snapshots)
+        {
+            var data = new ChunkData();
+            data.Deserialize(snapshot);
+            if (data.X == 5 && data.Y == 0 && data.Z == 0) lodSnapshot = data;
+        }
+    }
+    Check(lodSnapshot is { LodCellSize: 2, Blocks.Length: 512 } &&
+        interactions.HasSentChunk(largePlayer, 5, 0, 0, 2),
+        "server did not replace the full snapshot with the selected coarse LOD");
+    requests.QueueArea(largePlayer, 51, 0, 0, 0, 3, resetSubscriptions: true, forward: (1f, 0f, 0f));
+    while ((largePeer.GetStream().HandlePacket() ?? throw new Exception("view area response missing")).Code !=
+           ChunkBatchProtocol.AreaCode) { }
+    Check(interactions.HasSentChunk(largePlayer, 3, 0, 0) && interactions.HasSentChunk(largePlayer, -2, 0, 0) &&
+        !interactions.HasSentChunk(largePlayer, -3, 0, 0) && !interactions.HasSentChunk(largePlayer, 0, 3, 3),
+        "area request was not limited to the view and nearby chunks");
 
     for (int i = 0; i < count; i++)
         Check(requests.TryQueue(networkPlayer, new ChunkRequestData { X = 10 }), "generated chunk request rejected");

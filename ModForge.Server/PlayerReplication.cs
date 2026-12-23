@@ -90,7 +90,14 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
             geometry.PathClear(new Vector3(next.X, old.Y, next.Z), next);
         if (!valid)
         {
-            Console.WriteLine($"Rejected movement from {connection.Player.Username}.");
+            string reason =
+                horizontal > connection.MovementCredit ? $"horizontal distance {horizontal:F3} exceeds credit {connection.MovementCredit:F3}" :
+                vertical > connection.UpCredit ? $"upward distance {vertical:F3} exceeds credit {connection.UpCredit:F3}" :
+                -vertical > connection.DownCredit ? $"downward distance {-vertical:F3} exceeds credit {connection.DownCredit:F3}" :
+                !swimming && next.Y > connection.GroundHeight + 1.9f ? "above allowed jump height" :
+                transform.RotationX < -MathF.PI / 2 || transform.RotationX > MathF.PI / 2 ? "invalid pitch" :
+                "path intersects world geometry";
+            Console.WriteLine($"Rejected movement from {connection.Player.Username}: {reason}.");
             connection.AwaitingCorrection = true;
             connection.CorrectionId++;
             Send(connection, new(6, new MovementCorrectionData
@@ -328,7 +335,7 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
 
     public void UpdateRenderDistance(NetworkPlayer observer, int distance)
     {
-        observer.RenderDistance = Math.Clamp(distance, WorldSettings.MinRenderDistance, WorldSettings.MaxRenderDistance);
+        observer.RenderDistance = Math.Clamp(distance, WorldSettings.MinProtocolDistance, WorldSettings.MaxRenderDistance);
         RefreshVisibility();
     }
 

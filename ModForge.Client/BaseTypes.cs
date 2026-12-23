@@ -18,6 +18,8 @@ public class GameObject : DrawableGameComponent, ICollection<GameObject>
     public bool IsReadOnly => false;
 
     readonly List<GameObject> children = [];
+    private bool updatesSuppressed, drawingSuppressed;
+    private bool savedEnabled, savedVisible;
 
     public GameObject(ModForge modForge) : base(modForge) { }
     public GameObject(GameObject parent) : base(parent.Game) { Parent = parent; }
@@ -26,10 +28,39 @@ public class GameObject : DrawableGameComponent, ICollection<GameObject>
     {
         children.Add(item);
         Game.Components.Add(item);
+        item.SetChunkActivity(updatesSuppressed, drawingSuppressed);
         //item.Initialize();
     }
 
-    protected virtual void AddLocal(GameObject item) => children.Add(item);
+    protected virtual void AddLocal(GameObject item)
+    {
+        children.Add(item);
+        item.SetChunkActivity(updatesSuppressed, drawingSuppressed);
+    }
+
+    internal void SetChunkActivity(bool suppressUpdates, bool suppressDrawing)
+    {
+        if (updatesSuppressed != suppressUpdates)
+        {
+            if (suppressUpdates) { savedEnabled = Enabled; Enabled = false; }
+            else Enabled = savedEnabled;
+            updatesSuppressed = suppressUpdates;
+        }
+        if (drawingSuppressed != suppressDrawing)
+        {
+            if (suppressDrawing) { savedVisible = Visible; Visible = false; }
+            else Visible = savedVisible;
+            drawingSuppressed = suppressDrawing;
+        }
+        foreach (var child in children) child.SetChunkActivity(suppressUpdates, suppressDrawing);
+    }
+
+    internal void SetChildrenChunkActivity(bool suppressUpdates, bool suppressDrawing)
+    {
+        updatesSuppressed = suppressUpdates;
+        drawingSuppressed = suppressDrawing;
+        foreach (var child in children) child.SetChunkActivity(suppressUpdates, suppressDrawing);
+    }
 
     public virtual void Clear()
     {

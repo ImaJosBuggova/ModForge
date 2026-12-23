@@ -43,7 +43,7 @@ try
     var targetStream = clients[1].GetStream();
     observerStream.ReadTimeout = targetStream.ReadTimeout = 5000;
     replication.RefreshVisibility();
-    Check(observer.RenderDistance == 2 && observer.VisiblePlayers.Contains(target.Id) &&
+    Check(observer.RenderDistance == WorldSettings.MinProtocolDistance && observer.VisiblePlayers.Contains(target.Id) &&
         !observer.VisiblePlayers.Contains(far.Id) && observer.VisibleSleepers.Count == 0, "default range");
     replication.UpdateRenderDistance(observer, 3);
     Check(observer.VisiblePlayers.Contains(far.Id) && observer.VisibleSleepers.Count == 1, "expanded range");
@@ -60,7 +60,7 @@ try
     replication.UpdateRenderDistance(observer, 1000);
     Check(observer.RenderDistance == WorldSettings.MaxRenderDistance && observer.VisiblePlayers.Contains(target.Id), "maximum range");
     replication.UpdateRenderDistance(observer, -1);
-    Check(observer.RenderDistance == WorldSettings.MinRenderDistance && !observer.VisiblePlayers.Contains(far.Id), "range removal");
+    Check(observer.RenderDistance == WorldSettings.MinProtocolDistance && !observer.VisiblePlayers.Contains(far.Id), "range removal");
 
     Check(replication.UpdateSelectedHotbarSlot(target, 3), "sword selection");
     Check(!replication.UpdateSelectedHotbarSlot(target, 10) && target.SelectedHotbarSlot == 3, "invalid slot");

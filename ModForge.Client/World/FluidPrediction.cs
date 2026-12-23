@@ -59,6 +59,18 @@ internal sealed class FluidPrediction(GameScene scene)
         expired.RemoveWhere(InChunk);
     }
 
+    public void TrimQueue(Func<(int x, int y, int z), bool> keepChunk)
+    {
+        int count = queue.Count;
+        for (int i = 0; i < count; i++)
+        {
+            var position = queue.Dequeue();
+            var chunk = GameScene.ChunkPosition(new(position.x, position.y, position.z));
+            if (keepChunk(chunk)) queue.Enqueue(position);
+            else queued.Remove(position);
+        }
+    }
+
     public void Update(double delta)
     {
         if (!double.IsFinite(delta) || delta <= 0) return;
@@ -82,6 +94,7 @@ internal sealed class FluidPrediction(GameScene scene)
             if (pending.Count >= MaxPending) break;
             var position = queue.Dequeue();
             queued.Remove(position);
+            if (!scene.IsWithinUpdateDistance(new(position.x, position.y, position.z))) continue;
             if (expired.Contains(position) ||
                 !scene.IsChunkInitialized(position) || scene.GetChunkBlock(position) != null ||
                 scene.BlockPredictions.HasPending(position)) continue;
@@ -118,6 +131,7 @@ internal sealed class FluidPrediction(GameScene scene)
         if (Math.Abs((long)position.x) > BlockInteractionProtocol.MaxCoordinate ||
             Math.Abs((long)position.y) > BlockInteractionProtocol.MaxCoordinate ||
             Math.Abs((long)position.z) > BlockInteractionProtocol.MaxCoordinate) return;
+        if (!scene.IsWithinUpdateDistance(new(position.x, position.y, position.z))) return;
         if (!scene.IsChunkInitialized(position) || scene.GetChunkBlock(position) != null) return;
         if (queued.Add(position)) queue.Enqueue(position);
     }

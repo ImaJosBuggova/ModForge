@@ -41,7 +41,7 @@ internal sealed class IncomingPackets
             if (next.chunks == null) return true;
             chunkTasks--;
             chunks = next.chunks.GetAwaiter().GetResult();
-            if (chunks != null) return true;
+            return true;
         }
     }
 

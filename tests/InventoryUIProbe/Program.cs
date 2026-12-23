@@ -58,9 +58,14 @@ sealed class CheckInventory(ModForge.Client.ModForge game, TcpClient peer) : Gam
         requested.UnionWith([(0, 0, 0), (1, 0, 0), (2, 0, 0)]);
         loaded.UnionWith([(0, 0, 0), (1, 0, 0)]);
         string info = (string)debugType.GetMethod("DebugText", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(overlay, null)!;
-        if (!info.Contains("Chunk: -1, 1, -2") || !info.Contains("Chunks received/requested: 2/3") ||
-            !info.Contains("Ping: N/A"))
+        if (!info.Contains("Chunk: -1, 1, -2") || !info.Contains("Chunks ready/needed: 2/3") ||
+            !info.Contains("Drawing chunks: 0") || !info.Contains("Updating chunks: 0") ||
+            info.Contains("Active chunks:") || !info.Contains("VRAM: N/A") || !info.Contains("Ping: N/A"))
             throw new Exception($"Debug info does not report chunk position and progress correctly: {info}");
+        debugType.GetField("videoMemory", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(overlay, (512 * 1024, 4096 * 1024));
+        info = (string)debugType.GetMethod("DebugText", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(overlay, null)!;
+        if (!info.Contains("VRAM: 512/4096 MiB (GPU-wide)"))
+            throw new Exception($"GPU memory was not formatted correctly: {info}");
         requested.Clear();
         loaded.Clear();
         scene.Player.Position = oldPosition;

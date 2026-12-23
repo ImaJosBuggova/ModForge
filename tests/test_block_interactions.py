@@ -303,15 +303,17 @@ class BlockNetworkTests(ServerFixture):
         offset += 13  # Chunk coordinates and size.
         block_count = struct.unpack_from("<i", snapshot, offset)[0]
         offset += 4
-        self.assertEqual(block_count, 1)
+        self.assertEqual(block_count, 3)
         self.assertEqual(tuple(snapshot[offset:offset + 3]), (0, 3, 13))
+        self.assertEqual(snapshot[offset + 4], 1)
+        self.assertEqual([snapshot[offset + 5 * i + 4] for i in range(1, block_count)], [0, 0])
         receive(client, 19)
         send_packet(client, 25, struct.pack("<BiiiBBi", 0, 0, 3, -3, 5, 6, 21))
         result = receive(client, 25)
         self.assertEqual(struct.unpack_from("<i4i", result), (21, 0, 3, -3, 0))
-        self.assertEqual(result[21], 1)
-        self.assertEqual(struct.unpack_from("<4i", result, 22), (0, 3, -4, 20))
-        self.assertEqual(len(result), 22 + 17 + result[38])
+        self.assertEqual(result[22], 1)
+        self.assertEqual(struct.unpack_from("<4i", result, 23), (0, 3, -4, 20))
+        self.assertEqual(len(result), 23 + 18 + result[39])
         with closing(sqlite3.connect(self.database)) as database:
             self.assertEqual(database.execute("SELECT Surface FROM Blocks WHERE ChunkId=? AND Z=12", (chunk,)).fetchone()[0], 1)
             self.assertEqual(database.execute("SELECT Surface FROM Blocks WHERE ChunkId=? AND Z=11", (chunk,)).fetchone()[0], 0)

@@ -1,6 +1,9 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using ModForge.Client.Blocks;
@@ -101,7 +104,11 @@ public sealed class ChunkMesh : IDisposable
     private readonly Dictionary<Texture2D, IAnimatedChunkBatchedBlock> animatedTextures = new();
     private readonly HashSet<Texture2D> cutoutTextures = new();
     private readonly HashSet<(int, int, int)> sectionsWithLocalLight = new();
-    private readonly Dictionary<(int x, int y, int z), ClientLighting.Sample> lightCache = new();
+    private readonly ConcurrentDictionary<(int x, int y, int z), ClientLighting.Sample> lightCache = new();
+
+    // Face -1 marks blocks with a single texture (plants and custom geometry).
+    private readonly record struct Face(Block Block, int Index, int Start, int Count);
+    private sealed record Geometry(List<TerrainVertex> Vertices, List<Face> Faces, bool HasLocalLight);
 
     public ChunkMesh(Chunk chunk)
     {
@@ -109,7 +116,17 @@ public sealed class ChunkMesh : IDisposable
         foreach (var block in chunk.OfType<Block>()
             .Where(block => block is IChunkBatchedBlock && block.GetType().IsDefined(typeof(ChunkBatchedAttribute), false)))
             AddBlock(block);
-        foreach (var section in sections.Keys) RebuildSection(section);
+        Rebuild(sections.Keys.Select(section => (this, section)).ToList());
+    }
+
+    // Vertices are generated on worker threads while this thread waits, so the world cannot change
+    // underneath them. Textures and GPU buffers are only touched on the calling (graphics) thread.
+    internal static void Rebuild(IReadOnlyList<(ChunkMesh mesh, (int, int, int) section)> jobs)
+    {
+        var geometry = new Geometry[jobs.Count];
+        if (jobs.Count == 1) geometry[0] = jobs[0].mesh.Generate(jobs[0].section);
+        else Parallel.For(0, jobs.Count, i => geometry[i] = jobs[i].mesh.Generate(jobs[i].section));
+        for (int i = 0; i < jobs.Count; i++) jobs[i].mesh.Upload(jobs[i].section, geometry[i]);
     }
 
     private static (int, int, int) Position(Block block) =>
@@ -174,17 +191,18 @@ public sealed class ChunkMesh : IDisposable
 
     internal void FlushChanges()
     {
-        foreach (var section in dirtySections) RebuildSection(section);
+        Rebuild(dirtySections.Select(section => (this, section)).ToList());
         dirtySections.Clear();
         prioritySections.Clear();
         directlyChangedSection = null;
     }
 
-    internal bool FlushOneChange(out bool hasPriority)
+    // The caller must pass the returned section to Rebuild.
+    internal bool TakeDirtySection(out (int, int, int) section, out bool more, out bool hasPriority)
     {
-        hasPriority = false;
+        section = default;
+        more = hasPriority = false;
         if (dirtySections.Count == 0) return false;
-        (int, int, int) section;
         if (directlyChangedSection is { } direct && prioritySections.Contains(direct))
             section = direct;
         else
@@ -194,12 +212,12 @@ public sealed class ChunkMesh : IDisposable
             iterator.MoveNext();
             section = iterator.Current;
         }
-        RebuildSection(section);
         dirtySections.Remove(section);
         prioritySections.Remove(section);
         if (directlyChangedSection == section) directlyChangedSection = null;
         hasPriority = prioritySections.Count > 0;
-        return dirtySections.Count > 0;
+        more = dirtySections.Count > 0;
+        return true;
     }
 
     private void MarkPriority((int, int, int) section)
@@ -259,14 +277,14 @@ public sealed class ChunkMesh : IDisposable
         QueueRefresh();
     }
 
-    private void RebuildSection((int, int, int) section)
+    private Geometry Generate((int, int, int) section)
     {
-        sectionsWithLocalLight.Remove(section);
-        if (batches.Remove(section, out var oldBatches))
-            foreach (var (_, buffer, _, _) in oldBatches) buffer.Dispose();
-        if (!sections.TryGetValue(section, out var blocks)) return;
+        if (!sections.TryGetValue(section, out var blocks)) return null;
+        if (chunk.IsCoarseLod) return GenerateCoarse(blocks);
         var scene = chunk.Parent as GameScene;
-        var vertices = new Dictionary<(Texture2D texture, bool transparent), List<TerrainVertex>>();
+        var vertices = new List<TerrainVertex>();
+        var faces = new List<Face>();
+        bool hasLocalLight = false;
         var chunkMin = chunk.Octree.Bounds.Min;
         var chunkKey = ((int)Math.Floor(chunkMin.X / WorldSettings.ChunkSize),
             (int)Math.Floor(chunkMin.Y / WorldSettings.ChunkSize),
@@ -284,7 +302,7 @@ public sealed class ChunkMesh : IDisposable
             if (!lightCache.TryGetValue(key, out var light))
                 lightCache[key] = light = scene?.MeshLightSampleAt(position) ??
                     new ClientLighting.Sample(Color.White, Vector3.Zero, Vector3.Zero, 0f, 1f);
-            if (light.SourceColor != Vector3.Zero) sectionsWithLocalLight.Add(section);
+            if (light.SourceColor != Vector3.Zero) hasLocalLight = true;
             return light;
         }
         Color Lit(Color tint, Vector3 position) =>
@@ -294,35 +312,18 @@ public sealed class ChunkMesh : IDisposable
         Span<float> fluidCorners = stackalloc float[4];
         foreach (var block in blocks)
         {
-            var texturedBlock = (IChunkBatchedBlock)block;
             var position = block.Position;
             var tint = block.ChunkTint;
-            if (block is ICustomChunkBlock custom)
+            if (block is ICustomChunkBlock or ICrossedPlantBlock)
             {
-                var texture = texturedBlock.GetChunkTexture();
-                cutoutTextures.Add(texture);
-                var key = (texture, false);
-                if (!vertices.TryGetValue(key, out var customBatch)) vertices[key] = customBatch = new();
+                int start = vertices.Count;
                 var color = Lit(tint, position);
                 var local = Sample(position);
-                foreach (var vertex in custom.GetChunkVertices())
-                    customBatch.Add(new TerrainVertex(position + vertex.Position, color, vertex.TextureCoordinate,
+                foreach (var vertex in block is ICustomChunkBlock custom ? custom.GetChunkVertices() : PlantVertices)
+                    vertices.Add(new TerrainVertex(position + vertex.Position, color, vertex.TextureCoordinate,
                         new Vector4(local.SourcePosition, local.SourceRadius), new Vector4(local.SourceColor, local.SkyVisibility),
                         tint.ToVector3() * local.SkyVisibility));
-                continue;
-            }
-            if (block is ICrossedPlantBlock)
-            {
-                var texture = texturedBlock.GetChunkTexture();
-                cutoutTextures.Add(texture);
-                var key = (texture, false);
-                if (!vertices.TryGetValue(key, out var plantBatch)) vertices[key] = plantBatch = new();
-                var plantColor = Lit(tint, position);
-                var local = Sample(position);
-                foreach (var vertex in PlantVertices)
-                    plantBatch.Add(new TerrainVertex(position + vertex.Position, plantColor, vertex.TextureCoordinate,
-                        new Vector4(local.SourcePosition, local.SourceRadius), new Vector4(local.SourceColor, local.SkyVisibility),
-                        tint.ToVector3() * local.SkyVisibility));
+                faces.Add(new(block, -1, start, vertices.Count - start));
                 continue;
             }
             bool fluidAbove = block.IsFluid && SameFluid(block,
@@ -351,12 +352,7 @@ public sealed class ChunkMesh : IDisposable
                     if (!adjacent.IsTransparent && !(block.IsFluid && face == 4 && !fluidAbove)) continue;
                     if (block.IsFluid && SameFluid(block, adjacent)) continue;
                 }
-                var texture = texturedBlock.GetChunkTexture(face);
-                if (block.IsCutout) cutoutTextures.Add(texture);
-                if (block is IAnimatedChunkBatchedBlock animated)
-                    animatedTextures[texture] = animated;
-                var key = (texture, block.IsTransparent && !block.IsCutout);
-                if (!vertices.TryGetValue(key, out var batch)) vertices[key] = batch = new();
+                faces.Add(new(block, face, vertices.Count, 6));
                 var neighborPoint = new Vector3(neighborPosition.Item1, neighborPosition.Item2, neighborPosition.Item3);
                 var litTint = Lit(tint, neighborPoint);
                 var localLight = Sample(neighborPoint);
@@ -410,13 +406,72 @@ public sealed class ChunkMesh : IDisposable
                         if (face == 4 && (direction.x != 0f || direction.z != 0f))
                             vertex.TextureCoordinate = FluidTextureCoordinate(vertex.TextureCoordinate, direction);
                     }
-                    batch.Add(new TerrainVertex(vertex.Position + position,
+                    vertices.Add(new TerrainVertex(vertex.Position + position,
                         faceColors[cubeIndex - FaceVertexOffsets[face]], vertex.TextureCoordinate,
                         new Vector4(localLight.SourcePosition, localLight.SourceRadius),
                         new Vector4(localLight.SourceColor, localLight.SkyVisibility),
                         skyColors[cubeIndex - FaceVertexOffsets[face]]));
                 }
             }
+        }
+        return new(vertices, faces, hasLocalLight);
+    }
+
+    internal void RebuildAll() => Rebuild(sections.Keys.Select(section => (this, section)).ToList());
+
+    private Geometry GenerateCoarse(List<Block> blocks)
+    {
+        int cellSize = chunk.LodCellSize;
+        var scene = chunk.Parent as GameScene;
+        var vertices = new List<TerrainVertex>(blocks.Count * 36);
+        var faces = new List<Face>(blocks.Count * 6);
+        bool hasLocalLight = false;
+        foreach (var block in blocks)
+        {
+            var position = block.Position;
+            var key = Position(block);
+            var light = scene?.MeshLightSampleAt(position) ??
+                new ClientLighting.Sample(Color.White, Vector3.Zero, Vector3.Zero, 0f, 1f);
+            hasLocalLight |= light.SourceColor != Vector3.Zero;
+            var tint = block.ChunkTint;
+            var color = new Color(tint.ToVector3() * light.Illumination.ToVector3()) { A = tint.A };
+            var skyColor = tint.ToVector3() * light.SkyVisibility;
+            for (int face = 0; face < Neighbors.Length; face++)
+            {
+                var adjacentKey = (key.Item1 + Neighbors[face].x * cellSize,
+                    key.Item2 + Neighbors[face].y * cellSize, key.Item3 + Neighbors[face].z * cellSize);
+                if (occupied.ContainsKey(adjacentKey)) continue;
+                faces.Add(new(block, face, vertices.Count, 6));
+                for (int index = 0; index < 6; index++)
+                {
+                    var vertex = Cube[Indices[face * 6 + index]];
+                    vertices.Add(new TerrainVertex(position + vertex.Position * cellSize, color,
+                        vertex.TextureCoordinate, new Vector4(light.SourcePosition, light.SourceRadius),
+                        new Vector4(light.SourceColor, light.SkyVisibility), skyColor));
+                }
+            }
+        }
+        return new(vertices, faces, hasLocalLight);
+    }
+
+    private void Upload((int, int, int) section, Geometry geometry)
+    {
+        sectionsWithLocalLight.Remove(section);
+        if (batches.Remove(section, out var oldBatches))
+            foreach (var (_, buffer, _, _) in oldBatches) buffer.Dispose();
+        if (geometry == null) return;
+        if (geometry.HasLocalLight) sectionsWithLocalLight.Add(section);
+        var vertices = new Dictionary<(Texture2D texture, bool transparent), List<TerrainVertex>>();
+        var source = CollectionsMarshal.AsSpan(geometry.Vertices);
+        foreach (var (block, face, start, count) in geometry.Faces)
+        {
+            var textured = (IChunkBatchedBlock)block;
+            var texture = face < 0 ? textured.GetChunkTexture() : textured.GetChunkTexture(face);
+            if (face < 0 || block.IsCutout) cutoutTextures.Add(texture);
+            if (face >= 0 && block is IAnimatedChunkBatchedBlock animated) animatedTextures[texture] = animated;
+            var key = (texture, face >= 0 && block.IsTransparent && !block.IsCutout);
+            if (!vertices.TryGetValue(key, out var list)) vertices[key] = list = new();
+            list.AddRange(source.Slice(start, count));
         }
         var sectionBatches = new List<(Texture2D texture, VertexBuffer buffer, int count, bool transparent)>();
         foreach (var ((texture, transparent), batch) in vertices)
@@ -514,8 +569,9 @@ public sealed class ChunkMesh : IDisposable
 
     internal void DrawShadow(Effect effect, GameTime gameTime)
     {
-        foreach (var (texture, animated) in animatedTextures)
-            animated.UpdateChunkTexture(texture, gameTime);
+        if (chunk.LocallyUpdating)
+            foreach (var (texture, animated) in animatedTextures)
+                animated.UpdateChunkTexture(texture, gameTime);
         foreach (var section in batches.Values)
         foreach (var (texture, buffer, count, transparent) in section)
         {
@@ -539,8 +595,9 @@ public sealed class ChunkMesh : IDisposable
         bounds.Max += new Vector3(0.5f);
         if (scene.ViewFrustum.Contains(bounds) == ContainmentType.Disjoint) return;
         if (batches.Count == 0) return;
-        foreach (var (texture, animated) in animatedTextures)
-            animated.UpdateChunkTexture(texture, gameTime);
+        if (chunk.LocallyUpdating)
+            foreach (var (texture, animated) in animatedTextures)
+                animated.UpdateChunkTexture(texture, gameTime);
         var effect = scene.ChunkEffect;
         effect.World = Matrix.Identity;
         effect.View = scene.Camera.View;
@@ -562,6 +619,7 @@ public sealed class ChunkMesh : IDisposable
             foreach (var (texture, buffer, count, isTransparent) in section)
             {
                 if (transparent != isTransparent) continue;
+                scene.RecordChunkDraw(chunk);
                 device.BlendState = transparent ? BlendState.AlphaBlend : BlendState.Opaque;
                 device.DepthStencilState = transparent ? DepthStencilState.DepthRead : DepthStencilState.Default;
                 Effect active;

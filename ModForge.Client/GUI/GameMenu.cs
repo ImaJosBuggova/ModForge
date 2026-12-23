@@ -26,6 +26,7 @@ public class GameMenu : GameObject
     private BoolInput ambientOcclusionInput;
     private SelectInput shadowQualityInput;
     private SelectInput textureQualityInput;
+    private SelectInput antiAliasingInput;
     private SelectInput clientUpsInput;
     private SelectInput fpsInput;
     private SelectInput resolutionInput;
@@ -87,7 +88,7 @@ public class GameMenu : GameObject
         };
         ambientOcclusionInput = new BoolInput(this)
         {
-            Bounds = new Rectangle(529, 432, 36, 36),
+            Bounds = new Rectangle(529, 469, 36, 36),
             Value = GameSettings.Current.AmbientOcclusion
         };
         ambientOcclusionInput.ValueChanged += enabled =>
@@ -95,9 +96,26 @@ public class GameMenu : GameObject
             GameSettings.Current.AmbientOcclusion = enabled;
             GameSettings.Save();
         };
+        antiAliasingInput = new SelectInput(this) { Bounds = new Rectangle(350, 300, 215, 36), Font = font };
+        var supportedSamples = GraphicsSelection.SupportedMultisampleCounts(GraphicsAdapter.DefaultAdapter);
+        foreach (int samples in supportedSamples)
+            antiAliasingInput.Values.Add(samples == 0 ? "Off" : $"{samples}x MSAA", samples);
+        int selectedSamples = supportedSamples.Contains(GameSettings.Current.AntiAliasingSamples)
+            ? GameSettings.Current.AntiAliasingSamples : supportedSamples.Last();
+        antiAliasingInput.SelectValue(selectedSamples == 0 ? "Off" : $"{selectedSamples}x MSAA");
+        antiAliasingInput.SelectionChanged += _ =>
+        {
+            int requested = (int)antiAliasingInput.SelectedValue;
+            if (!Game.ApplyAntiAliasing(requested))
+            {
+                int applied = GraphicsDevice.PresentationParameters.MultiSampleCount;
+                antiAliasingInput.SelectValue(applied == 0 ? "Off" : $"{applied}x MSAA");
+                Console.Error.WriteLine("Could not apply anti-aliasing setting.");
+            }
+        };
         shadowQualityInput = new SelectInput(this)
         {
-            Bounds = new Rectangle(350, 312, 215, 36),
+            Bounds = new Rectangle(350, 350, 215, 36),
             Font = font
         };
         shadowQualityInput.Values.Add("None", ShadowQualityLevel.None);
@@ -112,7 +130,7 @@ public class GameMenu : GameObject
         };
         textureQualityInput = new SelectInput(this)
         {
-            Bounds = new Rectangle(350, 372, 215, 36),
+            Bounds = new Rectangle(350, 410, 215, 36),
             Font = font
         };
         textureQualityInput.Values.Add("Low", TextureQualityLevel.Low);
@@ -125,7 +143,7 @@ public class GameMenu : GameObject
             GameSettings.Save();
         };
         clientUpsInput = new SelectInput(this) { Bounds = new Rectangle(350, 190, 215, 36), Font = font };
-        fpsInput = new SelectInput(this) { Bounds = new Rectangle(350, 525, 215, 36), Font = font };
+        fpsInput = new SelectInput(this) { Bounds = new Rectangle(350, 560, 215, 36), Font = font };
         foreach (int rate in GameSettings.UpsOptions)
             clientUpsInput.Values.Add(rate.ToString(), rate);
         foreach (int rate in GameSettings.FpsOptions)
@@ -208,6 +226,8 @@ public class GameMenu : GameObject
         settingsTabs?.Select(0);
         shadowQualityInput?.SelectValue(GameSettings.Current.ShadowQuality.ToString());
         textureQualityInput?.SelectValue(GameSettings.Current.TextureQuality.ToString());
+        if (antiAliasingInput != null)
+            antiAliasingInput.SelectValue(GameSettings.Current.AntiAliasingSamples == 0 ? "Off" : $"{GameSettings.Current.AntiAliasingSamples}x MSAA");
         clientUpsInput?.SelectValue(GameSettings.Current.MaxClientUps.ToString());
         fpsInput?.SelectValue(GameSettings.Current.MaxFps.ToString());
         if (ambientOcclusionInput != null) ambientOcclusionInput.Value = GameSettings.Current.AmbientOcclusion;
@@ -297,6 +317,7 @@ public class GameMenu : GameObject
                 settingsTabs.HandleInput(position, leftPressed);
                 bool controlsTab = settingsTabs.SelectedIndex == 0;
                 bool videoTab = settingsTabs.SelectedIndex == 1;
+                bool gameplayTab = settingsTabs.SelectedIndex == 2;
                 if (videoTab && displayPage)
                 {
                     if (GameSettings.Current.WindowMode != WindowMode.Borderless)
@@ -310,9 +331,10 @@ public class GameMenu : GameObject
                     ambientOcclusionInput.HandleInput(position, leftPressed);
                     shadowQualityInput.HandleInput(position, leftPressed);
                     textureQualityInput.HandleInput(position, leftPressed);
+                    antiAliasingInput.HandleInput(position, leftPressed);
                     fpsInput.HandleInput(position, leftPressed);
                 }
-                if (settingsTabs.SelectedIndex == 2) clientUpsInput.HandleInput(position, leftPressed);
+                if (gameplayTab) clientUpsInput.HandleInput(position, leftPressed);
                 var slider = new Rectangle(55, 177, 510, 30);
                 if (controlsTab && leftPressed && slider.Contains(position)) draggingSensitivity = true;
                 if (controlsTab && draggingSensitivity && mouse.LeftButton == ButtonState.Pressed)
@@ -330,7 +352,7 @@ public class GameMenu : GameObject
                 {
                     if (videoTab && displayPage && new Rectangle(55, 435, 240, 46).Contains(position))
                         displayPage = false;
-                    else if (videoTab && !displayPage && new Rectangle(340, 482, 225, 36).Contains(position))
+                    else if (videoTab && !displayPage && new Rectangle(340, 520, 225, 36).Contains(position))
                         displayPage = true;
                     else if (videoTab && !displayPage && new Rectangle(340, 190, 55, 36).Contains(position))
                     {
@@ -342,6 +364,16 @@ public class GameMenu : GameObject
                         GameSettings.Current.RenderDistance = Math.Min(WorldSettings.MaxRenderDistance, GameSettings.Current.RenderDistance + 1);
                         GameSettings.Save();
                     }
+                    else if (gameplayTab && new Rectangle(340, 250, 55, 36).Contains(position))
+                    {
+                        GameSettings.Current.UpdateDistance = Math.Max(WorldSettings.MinRenderDistance, GameSettings.Current.UpdateDistance - 1);
+                        GameSettings.Save();
+                    }
+                    else if (gameplayTab && new Rectangle(510, 250, 55, 36).Contains(position))
+                    {
+                        GameSettings.Current.UpdateDistance = Math.Min(WorldSettings.MaxRenderDistance, GameSettings.Current.UpdateDistance + 1);
+                        GameSettings.Save();
+                    }
                     if (controlsTab)
                         for (int index = 0; index < Actions.Length; index++)
                             if (BindingBounds(index).Contains(position)) bindingAction = Actions[index].Action;
@@ -349,6 +381,7 @@ public class GameMenu : GameObject
                     {
                         GameSettings.Current.MouseSensitivity = GameSettings.DefaultSensitivity;
                         GameSettings.Current.RenderDistance = WorldSettings.MinRenderDistance;
+                        GameSettings.Current.UpdateDistance = GameSettings.DefaultUpdateDistance;
                         GameSettings.Current.ResolutionWidth = 1920;
                         GameSettings.Current.ResolutionHeight = 1080;
                         GameSettings.Current.WindowMode = WindowMode.Windowed;
@@ -361,10 +394,13 @@ public class GameMenu : GameObject
                         GameSettings.Current.MaxFps = GameSettings.DefaultMaxFps;
                         GameSettings.Current.ShadowQuality = ShadowQualityLevel.High;
                         GameSettings.Current.TextureQuality = TextureQualityLevel.High;
+                        GameSettings.Current.AntiAliasingSamples = 0;
+                        Game.ApplyAntiAliasing(0);
                         ambientOcclusionInput.Value = true;
                         vsyncInput.Value = true;
                         shadowQualityInput.SelectValue("High");
                         textureQualityInput.SelectValue("High");
+                        antiAliasingInput.SelectValue("Off");
                         clientUpsInput.SelectValue(GameSettings.Current.MaxClientUps.ToString());
                         fpsInput.SelectValue(GameSettings.Current.MaxFps.ToString());
                         foreach (var binding in InputManager.DefaultBindings())
@@ -464,15 +500,17 @@ public class GameMenu : GameObject
                 DrawButton(new Rectangle(510, 190, 55, 36), "+");
                 DrawText("VSync", new Vector2(55, 265), Color.White);
                 vsyncInput.Draw(spriteBatch);
-                DrawText("Shadow quality", new Vector2(55, 320), Color.White);
+                DrawText("Anti-aliasing", new Vector2(55, 310), Color.White);
+                antiAliasingInput.Draw(spriteBatch);
+                DrawText("Shadow quality", new Vector2(55, 360), Color.White);
                 shadowQualityInput.Draw(spriteBatch);
-                DrawText("Texture quality", new Vector2(55, 380), Color.White);
+                DrawText("Texture quality", new Vector2(55, 420), Color.White);
                 textureQualityInput.Draw(spriteBatch);
-                DrawText("Ambient occlusion", new Vector2(55, 440), Color.White);
+                DrawText("Ambient occlusion", new Vector2(55, 480), Color.White);
                 ambientOcclusionInput.Draw(spriteBatch);
-                DrawText("Display", new Vector2(55, 492), Color.White);
-                DrawButton(new Rectangle(340, 482, 225, 36), "Display...");
-                DrawText("Max FPS", new Vector2(55, 535), Color.White);
+                DrawText("Display", new Vector2(55, 530), Color.White);
+                DrawButton(new Rectangle(340, 520, 225, 36), "Display...");
+                DrawText("Max FPS", new Vector2(55, 570), Color.White);
                 fpsInput.Draw(spriteBatch);
             }
 
@@ -480,6 +518,10 @@ public class GameMenu : GameObject
             {
                 DrawText("Max client UPS", new Vector2(55, 200), Color.White);
                 clientUpsInput.Draw(spriteBatch);
+                DrawText("Update distance", new Vector2(55, 260), Color.White);
+                DrawButton(new Rectangle(340, 250, 55, 36), "-");
+                DrawCentered(GameSettings.Current.UpdateDistance.ToString(), new Rectangle(400, 250, 105, 36), Color.White);
+                DrawButton(new Rectangle(510, 250, 55, 36), "+");
             }
             DrawButton(new Rectangle(55, 620, 240, 46), "Reset defaults");
             DrawButton(new Rectangle(325, 620, 240, 46), "Back");

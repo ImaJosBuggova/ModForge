@@ -43,7 +43,7 @@ var server = Task.Run(() =>
 {
     try
     {
-        bool waitForStartup = true;
+        int initialAttempts = 0;
         stream.HandlePacket();
         stream.SendPacket(new NetworkPacket(5, new PlayerTransformData { PositionY = 1 }.Serialize()));
         stream.SendPacket(new NetworkPacket(4, new PlayerHealthData { Health = 20, MaxHealth = 20 }.Serialize()));
@@ -59,12 +59,6 @@ var server = Task.Run(() =>
             if (packet.Code != ChunkBatchProtocol.AreaCode) continue;
             if (!ChunkBatchProtocol.TryReadAreaRequest(packet.Data, out int id, out int cx, out int cy, out int cz, out int radius))
                 throw new Exception("Invalid chunk area request");
-            if (radius == 3 && waitForStartup)
-            {
-                waitForStartup = false;
-                if (!initialReady.Wait(TimeSpan.FromSeconds(15)))
-                    throw new Exception("Initial loading waited for the full area");
-            }
             var batch = (from x in Enumerable.Range(-radius, radius * 2 + 1)
                          from z in Enumerable.Range(-radius, radius * 2 + 1)
                          from y in Enumerable.Range(-radius, radius * 2 + 1)
@@ -72,20 +66,18 @@ var server = Task.Run(() =>
                          select new ChunkRequestData { X = cx + x, Y = cy + y, Z = cz + z }).ToArray();
             batchSizes.Enqueue(batch.Length);
             var snapshots = new List<byte[]>();
-            var empty = new List<(int x, int y, int z)>();
             foreach (var request in batch)
             {
                 if (!sent.Add((request.X, request.Y, request.Z))) continue;
                 requests.Enqueue((request.X, request.Y, request.Z));
                 var chunk = new ChunkData { X = request.X, Y = request.Y, Z = request.Z, Size = 16 };
-                if (request.X == 0 && (request.Y == 0 || request.Y == 3) && request.Z == 0)
+                if (request.X == 0 && (request.Y == 0 || request.Y == 13) && request.Z == 0)
                 {
                     chunk.TypeSet = ["ModForge.Client.Blocks.BasicBlock"];
                     chunk.Blocks = [new BlockData()];
                 }
                 else
                 {
-                    empty.Add((request.X, request.Y, request.Z));
                     continue;
                 }
                 snapshots.Add(chunk.Serialize());
@@ -97,21 +89,31 @@ var server = Task.Run(() =>
             }
             if (snapshots.Count > 0)
                 stream.SendPacket(new NetworkPacket(ChunkBatchProtocol.ResponseCode, ChunkBatchProtocol.WriteResponse(snapshots)));
-            for (int i = 0; i < empty.Count; i += ChunkBatchProtocol.MaxEmptyChunks)
+            if (radius == 12 && !initialReady.IsSet)
+            {
+                var nearbyEmpty = (from x in Enumerable.Range(-1, 3)
+                                   from y in Enumerable.Range(-1, 3)
+                                   from z in Enumerable.Range(-1, 3)
+                                   where x != 0 || y != 0 || z != 0
+                                   select (x: cx + x, y: cy + y, z: cz + z)).ToArray();
                 stream.SendPacket(new NetworkPacket(ChunkBatchProtocol.EmptyChunksCode,
-                    ChunkBatchProtocol.WriteEmptyChunks(empty.Skip(i).Take(ChunkBatchProtocol.MaxEmptyChunks).ToArray())));
-            var completed = new byte[4];
-            BinaryPrimitives.WriteInt32LittleEndian(completed, id);
-            stream.SendPacket(new NetworkPacket(ChunkBatchProtocol.AreaCode, completed));
+                    ChunkBatchProtocol.WriteEmptyChunks(nearbyEmpty)));
+                if (!initialReady.Wait(TimeSpan.FromSeconds(30)))
+                    throw new Exception("Client did not prepare nearby chunks");
+            }
+            bool success = radius != 12 || ++initialAttempts > 1;
+            stream.SendPacket(new NetworkPacket(ChunkBatchProtocol.AreaCode, ChunkBatchProtocol.WriteAreaResult(id, success)));
         }
     }
     catch (IOException) { }
     catch (ObjectDisposedException) { }
 });
 using var game = new ModForge.Client.ModForge();
-GameSettings.Current.RenderDistance = 3;
+GameSettings.Current.RenderDistance = 13;
+GameSettings.Current.UpdateDistance = 12;
 var scene = new GameScene(game, loadInitialChunks: true);
 game.Scene = scene;
+scene.Camera.Rotation = new Quaternion(1.5f, 0, 0, 1);
 game.Components.Add(new Check(game, scene, requests, batchSizes, unloads, initialReady));
 game.Run();
 Client.Disconnect();
@@ -126,8 +128,14 @@ sealed class Check(ModForge.Client.ModForge game, GameScene scene, ConcurrentQue
     private int phase;
     public override void Update(GameTime time)
     {
-        if (!scene.IsLoading) initialReady.Set();
-        if (deadline.Elapsed.TotalSeconds > 90) throw new Exception($"Streaming timed out after {requests.Count} requests");
+        if (!initialReady.IsSet && scene.InitialChunksReady == GameScene.InitialChunkCount)
+        {
+            if (!scene.IsLoading) throw new Exception("Loading ended before the distance-12 area completed");
+            initialReady.Set();
+        }
+        if (!scene.IsLoading && batchSizes.Count(size => size == 25 * 25 * 25) < 2)
+            throw new Exception("Loading ended without retrying the failed initial area");
+        if (deadline.Elapsed.TotalSeconds > 60) throw new Exception($"Streaming timed out in phase {phase} after {requests.Count} requests, loading={scene.IsLoading}");
         if (phase == 3)
         {
             if (!scene.IsChunkReady(new Vector3(8, 4 * 16 + 8, 8))) return;
@@ -143,35 +151,37 @@ sealed class Check(ModForge.Client.ModForge game, GameScene scene, ConcurrentQue
         }
         if (phase == 1)
         {
-            if (scene.IsChunkReady(new Vector3(8, 3 * 16 + 8, 8))) return;
-            GameSettings.Current.RenderDistance = 3;
+            if (scene.IsChunkReady(new Vector3(8, 13 * 16 + 8, 8))) return;
+            GameSettings.Current.RenderDistance = 13;
             phase = 2;
             return;
         }
         if (phase == 2)
         {
-            if (!scene.IsChunkReady(new Vector3(8, 3 * 16 + 8, 8))) return;
-            if (!unloads.Contains((3, 3, 3)))
+            if (!scene.IsChunkReady(new Vector3(8, 13 * 16 + 8, 8))) return;
+            if (!unloads.Contains((0, 13, 1)))
                 throw new Exception("Empty chunks were not unloaded on the server");
-            if (requests.Count(request => request == (0, 3, 0)) != 2)
+            if (requests.Count(request => request == (0, 13, 0)) != 2)
                 throw new Exception("Unloaded vertical chunk was not requested again");
             GameSettings.Current.RenderDistance = 20;
+            // Chunks outside the view are only streamed once the player looks at them.
+            scene.Camera.Rotation = new Quaternion(1.5f, 0, 0, 1);
             phase = 3;
             return;
         }
-        if (!scene.IsChunkReady(new Vector3(3 * 16 + 8, 3 * 16 + 8, 3 * 16 + 8)) ||
-            !scene.IsChunkReady(new Vector3(8, 3 * 16 + 8, 8)) ||
-            requests.Count < 7 * 7 * 7) return;
+        if (!scene.IsChunkReady(new Vector3(8, 13 * 16 + 8, 16 + 8)) ||
+            !scene.IsChunkReady(new Vector3(8, 13 * 16 + 8, 8)) ||
+            requests.Count < 27 * 27 * 27) return;
         var all = requests.ToArray();
-        if (!batchSizes.Contains(343) || batchSizes.First() != 125)
+        if (!batchSizes.Contains(27 * 27 * 27) || batchSizes.First() != 25 * 25 * 25)
             throw new Exception("Initial and complete chunk areas were not requested in order");
-        if (all.Length != 7 * 7 * 7 || all[0] != (0, 0, 0) ||
+        if (all.Length != 27 * 27 * 27 || all[0] != (0, 0, 0) ||
             all.Distinct().Count() != all.Length ||
             all.Take(27).Any(key => Math.Abs(key.x) > 1 || Math.Abs(key.y) > 1 || Math.Abs(key.z) > 1) ||
-            !all.Contains((0, -3, 0)) || !all.Contains((0, 3, 0)))
+            !all.Contains((0, -13, 0)) || !all.Contains((0, 13, 0)))
             throw new Exception($"Unexpected requests: {all.Length}, first {all[0]}");
-        var elevated = scene.OfType<Chunk>().Single(chunk => chunk.Octree.Bounds.Min == new Vector3(0, 48, 0));
-        if (!elevated.Octree.Raycast(new Ray(new Vector3(0, 52, 0), Vector3.Down), 10, out _, out _))
+        var elevated = scene.OfType<Chunk>().Single(chunk => chunk.Octree.Bounds.Min == new Vector3(0, 208, 0));
+        if (!elevated.Octree.Raycast(new Ray(new Vector3(0, 212, 0), Vector3.Down), 10, out _, out _))
             throw new Exception("Elevated chunk missing from collision/raycast geometry");
         if (game.Components.Count > 20) throw new Exception("Empty chunks were added as game components");
         if (scene.OfType<Chunk>().Count() != 2)
@@ -188,7 +198,7 @@ sealed class Check(ModForge.Client.ModForge game, GameScene scene, ConcurrentQue
         apply.Invoke(scene, [new BlockInteractionUpdate(16, 16, 16, "", 0)]);
         if (created.Octree.Raycast(new Ray(new Vector3(16, 20, 16), Vector3.Down), 10, out _, out _))
             throw new Exception("Block removal did not update a formerly empty chunk");
-        if (scene.Camera.FarPlane < MathF.Sqrt(3) * (3 * 16 + 15))
+        if (scene.Camera.FarPlane < MathF.Sqrt(3) * (13 * 16 + 15))
             throw new Exception($"Far plane is too close: {scene.Camera.FarPlane}");
         var chunk = scene.OfType<Chunk>().Single(chunk => chunk.Octree.Bounds.Min == Vector3.Zero);
         using var target = new RenderTarget2D(game.GraphicsDevice, 128, 128, false, SurfaceFormat.Color, DepthFormat.Depth24);
@@ -212,7 +222,8 @@ sealed class Check(ModForge.Client.ModForge game, GameScene scene, ConcurrentQue
                 throw new Exception($"Chunk did not render at distance {distance}");
         }
         game.GraphicsDevice.SetRenderTargets(oldTargets);
-        GameSettings.Current.RenderDistance = 2;
+        GameSettings.Current.RenderDistance = 12;
+        scene.Camera.Rotation = new Quaternion(1.5f, 0, 0, 1);
         phase = 1;
     }
 }
@@ -220,7 +231,7 @@ sealed class Check(ModForge.Client.ModForge game, GameScene scene, ConcurrentQue
             environment = os.environ.copy()
             environment.update(SDL_VIDEODRIVER="offscreen", SDL_AUDIODRIVER="dummy", XDG_CONFIG_HOME=str(path / "config"))
             result = subprocess.run(["dotnet", "run", "--project", str(path / "Probe.csproj")],
-                                    cwd=ROOT, env=environment, capture_output=True, text=True, timeout=150)
+                                    cwd=ROOT, env=environment, capture_output=True, text=True, timeout=300)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 

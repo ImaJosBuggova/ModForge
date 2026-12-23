@@ -183,7 +183,7 @@ public sealed class ItemDropService
         {
             if (!observer.Connected || observer.Player == null) { visible.Remove(observer); return; }
             if (!visible.TryGetValue(observer, out var previous)) visible.Add(observer, previous = new());
-            int radius = Math.Clamp(observer.RenderDistance, WorldSettings.MinRenderDistance, WorldSettings.MaxRenderDistance);
+            int radius = Math.Clamp(observer.RenderDistance, WorldSettings.MinProtocolDistance, WorldSettings.MaxRenderDistance);
             var current = observer.HasTransform && observer.Stats.Get<int>("Health").Value > 0
                 ? drops.Values.Where(drop => InRange(observer.Transform, drop.state, radius)).ToDictionary(drop => drop.state.Id)
                 : new Dictionary<long, (ItemDropStateData state, long created)>();
