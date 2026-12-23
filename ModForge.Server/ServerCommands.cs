@@ -81,12 +81,31 @@ public sealed class ServerCommands
             {
                 case "/help" when argument.Length == 0:
                     Reply(player, player == null
-                        ? "Commands: /help, /tps, /time get|set, /weather get|set, /give <player> <item> [count], /summon sheep x y z, /tp <player> x y z, /op <username>, /quit"
-                        : "Commands: /help, /tps, /time get|set, /weather get|set, /give [player] <item> [count], /summon sheep [x y z], /tp <player> x y z");
+                        ? "Commands: /help, /tps, /traffic, /time get|set, /weather get|set, /give <player> <item> [count], /summon sheep x y z, /tp <player> x y z, /op <username>, /quit"
+                        : "Commands: /help, /tps, /traffic, /time get|set, /weather get|set, /give [player] <item> [count], /summon sheep [x y z], /tp <player> x y z");
                     break;
                 case "/tps" when argument.Length == 0:
                     Reply(player, $"Server TPS: {Server.CurrentTps:F1}/{Server.Settings.TicksPerSecond} " +
                         $"(average accepted player updates/sec; {Server.DroppedPackets} requests rate-limited).");
+                    break;
+                case "/traffic" when argument.Length == 0:
+                    var entries = new List<(string name, long received, long sent)>();
+                    long totalReceived = 0, totalSent = 0;
+                    foreach (var net in Server.Players.Keys)
+                    {
+                        var online = net.Player;
+                        if (!net.Connected || online is null) continue;
+                        (long received, long sent) = net.TrafficBytes;
+                        entries.Add((online.Username, received, sent));
+                        totalReceived += received;
+                        totalSent += sent;
+                    }
+                    string total = $"Total: up {Server.FormatBytes(totalReceived)}, down {Server.FormatBytes(totalSent)} ({entries.Count} online).";
+                    if (entries.Count == 0) { Reply(player, total); break; }
+                    string details = string.Join(" | ", entries
+                        .OrderBy(o => o.name, StringComparer.Ordinal)
+                        .Select(o => $"{o.name}: up {Server.FormatBytes(o.received)}, down {Server.FormatBytes(o.sent)}"));
+                    Reply(player, details + " | " + total);
                     break;
                 case "/time":
                     HandleTime(argument, player);
