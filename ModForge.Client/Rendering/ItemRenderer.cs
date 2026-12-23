@@ -448,6 +448,8 @@ public sealed class ItemRenderer(GameScene scene) : IDisposable
         Matrix view, Matrix projection, Vector3 tint, ClientLighting.Sample sample, Matrix toWorld, bool cutout)
     {
         var active = scene.SunShadows.ColorEffect();
+        active.Parameters["TerrainLighting"].SetValue(0f);
+        active.Parameters["TerrainTransparency"].SetValue(0f);
         var viewProjection = active.Parameters["ViewProjection"];
         var previousProjection = viewProjection.GetValueMatrix();
         var transform = world * toWorld;

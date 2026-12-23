@@ -60,11 +60,11 @@ sealed class ExitCheck(ModForge.Client.ModForge game, TcpListener listener) : Ga
         var settings = game.Components.OfType<GameMenu>().Single();
         settings.ShowSettings();
         var input = typeof(GameMenu).GetMethod("HandleInput", BindingFlags.NonPublic | BindingFlags.Instance);
-        float scale = Math.Min(1f, Math.Min(game.GraphicsDevice.Viewport.Width / 620f, game.GraphicsDevice.Viewport.Height / 650f));
-        float left = (game.GraphicsDevice.Viewport.Width - 620 * scale) / 2;
-        float top = (game.GraphicsDevice.Viewport.Height - 650 * scale) / 2;
         void Click(float x, float y)
         {
+            float scale = Math.Min(1f, Math.Min(game.GraphicsDevice.Viewport.Width / 620f, game.GraphicsDevice.Viewport.Height / 700f));
+            float left = (game.GraphicsDevice.Viewport.Width - 620 * scale) / 2;
+            float top = (game.GraphicsDevice.Viewport.Height - 700 * scale) / 2;
             int screenX = (int)(left + x * scale), screenY = (int)(top + y * scale);
             input.Invoke(settings, new object[] { new KeyboardState(), new MouseState(screenX, screenY, 0, ButtonState.Pressed,
                 ButtonState.Released, ButtonState.Released, ButtonState.Released, ButtonState.Released) });
@@ -72,11 +72,11 @@ sealed class ExitCheck(ModForge.Client.ModForge game, TcpListener listener) : Ga
                 ButtonState.Released, ButtonState.Released, ButtonState.Released, ButtonState.Released) });
         }
         var tabs = (TabControl)typeof(GameMenu).GetField("settingsTabs", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(settings);
-        Click(430, 100);
+        Click(310, 100);
         if (tabs.SelectedIndex != 1) throw new Exception("Video settings tab was not selected");
         bool before = GameSettings.Current.VSync;
         Click(547, 278);
-        if (GameSettings.Current.VSync == before || game.IsFixedTimeStep != GameSettings.Current.VSync)
+        if (GameSettings.Current.VSync == before || game.IsFixedTimeStep)
             throw new Exception("VSync checkbox did not apply the setting");
         Click(368, 330);
         if (GameSettings.Current.ShadowQuality != ShadowQualityLevel.Medium)
@@ -96,9 +96,52 @@ sealed class ExitCheck(ModForge.Client.ModForge game, TcpListener listener) : Ga
         GameSettings.Current.RenderDistance = 20;
         Click(535, 208);
         if (GameSettings.Current.RenderDistance != 20) throw new Exception("Render distance exceeded maximum");
-        Click(175, 589);
+        Click(368, 543);
+        if (GameSettings.Current.MaxFps != 60) throw new Exception("FPS selector did not change");
+        Click(450, 500);
+        if (!(bool)typeof(GameMenu).GetField("displayPage", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(settings))
+            throw new Exception("Display settings did not open");
+        var gpu = (SelectInput)typeof(GameMenu).GetField("gpuInput", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(settings);
+        if (gpu.Values.Count > 1)
+        {
+            Click(548, 328);
+            if (GameSettings.Current.GraphicsDevice == "") throw new Exception("GPU choice was not stored");
+        }
+        string active = (string)typeof(GameMenu).GetField("activeRenderer", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(settings);
+        if (string.IsNullOrEmpty(active) || active == "Unavailable") throw new Exception("Active GPU was not detected");
+        Click(548, 268);
+        if (GameSettings.Current.WindowMode != WindowMode.Borderless || !game.Window.IsBorderless ||
+            !game.GraphicsDevice.PresentationParameters.IsFullScreen)
+            throw new Exception("Borderless mode was not applied");
+        Click(548, 268);
+        if (GameSettings.Current.WindowMode != WindowMode.Fullscreen || game.Window.IsBorderless ||
+            !game.GraphicsDevice.PresentationParameters.IsFullScreen)
+            throw new Exception("Fullscreen mode was not applied");
+        Click(548, 268);
+        if (GameSettings.Current.WindowMode != WindowMode.Windowed || game.Window.IsBorderless ||
+            game.GraphicsDevice.PresentationParameters.IsFullScreen)
+            throw new Exception("Windowed mode was not restored");
+        int previousWidth = GameSettings.Current.ResolutionWidth, previousHeight = GameSettings.Current.ResolutionHeight;
+        Click(368, 208);
+        if (GameSettings.Current.ResolutionWidth == previousWidth && GameSettings.Current.ResolutionHeight == previousHeight)
+            throw new Exception("Resolution did not change");
+        if (game.GraphicsDevice.Viewport.Width != GameSettings.Current.ResolutionWidth ||
+            game.GraphicsDevice.Viewport.Height != GameSettings.Current.ResolutionHeight ||
+            Math.Abs(game.Scene.Camera.AspectRatio - game.GraphicsDevice.Viewport.AspectRatio) > 0.001f)
+            throw new Exception("Resolution or camera aspect was not applied");
+        Click(170, 458);
+        Click(480, 100);
+        if (tabs.SelectedIndex != 2) throw new Exception("Gameplay settings tab was not selected");
+        Click(548, 208);
+        if (GameSettings.Current.MaxClientUps != 45) throw new Exception("UPS selector did not change");
+        Click(368, 208);
+        Click(368, 208);
+        if (GameSettings.Current.MaxClientUps != 20) throw new Exception("UPS selector did not offer 20");
+        Click(175, 643);
         if (GameSettings.Current.RenderDistance != 2) throw new Exception("Reset did not restore render distance");
-        if (!GameSettings.Current.VSync || !game.IsFixedTimeStep) throw new Exception("Reset did not restore VSync");
+        if (!GameSettings.Current.VSync || game.IsFixedTimeStep) throw new Exception("Reset did not restore VSync");
+        if (GameSettings.Current.MaxClientUps != 30 || GameSettings.Current.MaxFps != 120)
+            throw new Exception("Reset did not restore rate limits");
         if (GameSettings.Current.ShadowQuality != ShadowQualityLevel.High ||
             GameSettings.Current.TextureQuality != TextureQualityLevel.High || !GameSettings.Current.AmbientOcclusion)
             throw new Exception("Reset did not restore graphics quality");

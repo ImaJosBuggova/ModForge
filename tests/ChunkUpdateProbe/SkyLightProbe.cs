@@ -89,19 +89,35 @@ static class SkyLightProbe
 
         var scene = new GameScene(game);
         typeof(GameScene).GetField("lighting", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(scene, lighting);
-        typeof(GameScene).GetField("lightCenter", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(scene, (0, 0, 0));
-        typeof(GameScene).GetField("lightRadius", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(scene, 0);
         var lightAt = typeof(GameScene).GetMethod("LightAt", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        var nearby = (Color)lightAt.Invoke(scene, [Color.White, new Vector3(0, 0, 0)])!;
-        var distant = (Color)lightAt.Invoke(scene, [Color.White, new Vector3(16, 0, 0)])!;
-        if (nearby.R >= distant.R)
-            throw new Exception("Light distance did not restrict detailed cave lighting");
-        var inRange = typeof(GameScene).GetMethod("IsLightChunk", BindingFlags.Static | BindingFlags.NonPublic)!;
-        bool Includes((int, int, int) chunk, (int, int, int) center, int radius) =>
-            (bool)inRange.Invoke(null, [chunk, center, radius])!;
-        if (!Includes((-1, 0, 0), (0, 0, 0), 1) || Includes((-2, 0, 0), (0, 0, 0), 1) ||
-            Includes((0, 2, 0), (0, 0, 0), 1))
-            throw new Exception("Light distance did not use a three-dimensional chunk radius");
+        var lod = typeof(GameScene).GetMethod("LightingSampleSize", BindingFlags.Static | BindingFlags.NonPublic)!;
+        int Size((int, int, int) chunk, (int, int, int) center, int radius) =>
+            (int)lod.Invoke(null, [chunk, center, radius])!;
+        if (Size((2, 0, 0), (0, 0, 0), 12) != 1 ||
+            Size((3, 0, 0), (0, 0, 0), 12) != 2 ||
+            Size((0, -6, 0), (0, 0, 0), 12) != 4 ||
+            Size((0, 0, 9), (0, 0, 0), 12) != 8 ||
+            Size((-12, 0, 0), (0, 0, 0), 12) != 16 ||
+            Size((2, 0, 0), (0, 0, 0), 2) != 16 ||
+            Size((0, 0, 20), (0, 0, 0), 20) != 16)
+            throw new Exception("Lighting LOD did not follow the 3D render radius");
+        for (int radius = 2; radius <= 20; radius++)
+        {
+            int previous = 1;
+            for (int distance = 0; distance <= radius; distance++)
+            {
+                int size = Size((-distance, 0, 0), (0, 0, 0), radius);
+                if (size < previous || size > 16)
+                    throw new Exception($"Lighting LOD regressed at distance {distance}, radius {radius}");
+                previous = size;
+            }
+            if (previous != 16) throw new Exception($"Lighting LOD did not reach a whole chunk at radius {radius}");
+        }
+        typeof(GameScene).GetField("lightCenter", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(scene, (20, 0, 0));
+        typeof(GameScene).GetField("lightRadius", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(scene, 2);
+        var distant = (Color)lightAt.Invoke(scene, [Color.White, new Vector3(0, 0, 0)])!;
+        if (distant.R >= ((Color)lightAt.Invoke(scene, [Color.White, new Vector3(-1, 0, 0)])!).R)
+            throw new Exception("Lighting was disabled beyond the previous light distance");
 
         var wallScene = new GameScene(game);
         var wallLighting = Activator.CreateInstance(lightingType, wallScene)!;
@@ -136,6 +152,22 @@ static class SkyLightProbe
         typeof(Chunk).GetMethod("InvalidateLighting", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(wallChunk, null);
         flush.Invoke(mesh, null);
         if (lightSections.Count != 0) throw new Exception("Terrain mesh retained a removed light");
+        var skySections = (System.Collections.IDictionary)lightingType
+            .GetField("skySections", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(wallLighting)!;
+        var sentinelKey = (0, 0, 0);
+        var sentinel = new byte[512];
+        skySections[sentinelKey] = sentinel;
+        wallChunk.ApplyUpdate(new BlockInteractionUpdate(7, 1, 1, typeof(ProbePlant).FullName!, 1));
+        flush.Invoke(mesh, null);
+        wallChunk.ApplyUpdate(new BlockInteractionUpdate(7, 1, 1, "", 0));
+        if (!ReferenceEquals(skySections[sentinelKey], sentinel))
+            throw new Exception("Transparent plant removal invalidated skylight");
+        var dirty = (HashSet<(int, int, int)>)typeof(ChunkMesh)
+            .GetField("dirtySections", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(mesh)!;
+        if (dirty.Count != 1) throw new Exception($"Plant removal dirtied {dirty.Count} sections instead of one");
+        flush.Invoke(mesh, null);
+        wallChunk.ApplyUpdate(new BlockInteractionUpdate(7, 1, 1, "", 0));
+        if (dirty.Count != 0) throw new Exception("Repeated removal invalidated an unchanged mesh");
     }
 
     private sealed class ProbeLightBlock(GameObject parent) : Block(parent)
@@ -158,4 +190,15 @@ static class SkyLightProbe
         public override float Intensity => 2f;
         public override float Radius => 6f;
     }
+}
+
+[ChunkBatched]
+public sealed class ProbePlant(GameObject parent) : Block(parent), IChunkBatchedBlock, ICrossedPlantBlock
+{
+    private static Microsoft.Xna.Framework.Graphics.Texture2D texture;
+    public override bool IsTransparent => true;
+    public override bool IsSolid => false;
+    public override bool IsCutout => true;
+    public Microsoft.Xna.Framework.Graphics.Texture2D GetChunkTexture() =>
+        texture ??= new Microsoft.Xna.Framework.Graphics.Texture2D(GraphicsDevice, 1, 1);
 }

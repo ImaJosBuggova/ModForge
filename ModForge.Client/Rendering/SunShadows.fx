@@ -10,6 +10,8 @@
 float4x4 ViewProjection;
 float4x4 LightViewProjection;
 float WorldLight;
+float TerrainLighting;
+float TerrainTransparency;
 float ShadowStrength;
 float SunStrength;
 float ShadowTexelSize;
@@ -57,6 +59,7 @@ struct VertexInput
     float2 TexCoord : TEXCOORD0;
     float4 LocalLightPositionRadius : TEXCOORD1;
     float4 LocalLightColorSky : TEXCOORD2;
+    float4 SkyColor : TEXCOORD3;
 };
 struct VertexOutput
 {
@@ -68,6 +71,7 @@ struct VertexOutput
     float3 SunDirection : TEXCOORD3;
     float4 LocalLightDirectionRadius : TEXCOORD4;
     float4 LocalLightColorSky : TEXCOORD5;
+    float3 SkyColor : TEXCOORD6;
 };
 
 VertexOutput MainVertex(VertexInput input)
@@ -81,6 +85,7 @@ VertexOutput MainVertex(VertexInput input)
     output.LocalLightDirectionRadius = float4(input.LocalLightPositionRadius.xyz - input.Position.xyz,
         input.LocalLightPositionRadius.w);
     output.LocalLightColorSky = input.LocalLightColorSky;
+    output.SkyColor = input.SkyColor.rgb;
     // Orthographic light depth grows away from the sun, so its world gradient points opposite to it.
     output.SunDirection = -normalize(float3(
         mul(float4(1, 0, 0, 0), LightViewProjection).z,
@@ -166,7 +171,9 @@ float3 SurfaceBrdf(float3 albedo, float3 normal, float3 view, float3 sun, float3
 float4 MainPixel(VertexOutput input) : COLOR0
 {
     float4 textureColor = tex2D(BlockSampler, input.TexCoord);
-    float4 color = textureColor * input.Color;
+    float3 illumination = lerp(input.Color.rgb,
+        max(input.Color.rgb, input.SkyColor * WorldLight), TerrainLighting);
+    float4 color = textureColor * float4(illumination, input.Color.a);
     if (Cutout > 0.5) clip(color.a - 0.5);
     float3 light = input.LightPosition.xyz / input.LightPosition.w;
     float2 uv = float2(light.x * 0.5 + 0.5, 0.5 - light.y * 0.5);
@@ -210,7 +217,7 @@ float4 MainPixel(VertexOutput input) : COLOR0
     float sunlit = saturate(SunStrength - shadow / 0.55);
     // The ambient term approximates sky illumination; no environment reflections are available.
     float3 daytime = 0.32 * albedo + 2.5 * sunlit * SurfaceBrdf(albedo, normal, view, sun, material, 1.0);
-    float3 linearColor = WorldLight * lerp(albedo, daytime, SunStrength * input.LocalLightColorSky.w);
+    float3 linearColor = lerp(albedo, daytime, SunStrength * input.LocalLightColorSky.w);
     float3 localVector = input.LocalLightDirectionRadius.xyz;
     float attenuation = saturate(1.0 - length(localVector) / max(input.LocalLightDirectionRadius.w, 0.00001));
     float3 localDirection = SafeNormalize(localVector);
@@ -219,7 +226,8 @@ float4 MainPixel(VertexOutput input) : COLOR0
     float available = max(0.0, 1.0 - max(linearColor.r, max(linearColor.g, linearColor.b)));
     float peak = max(localSpecular.r, max(localSpecular.g, localSpecular.b));
     linearColor += localSpecular * min(1.0, available / max(peak, 0.00001));
-    return float4(pow(max(linearColor, 0.0), 1.0 / 2.2), color.a);
+    float opacity = 1.0 - TerrainTransparency;
+    return float4(pow(max(linearColor, 0.0), 1.0 / 2.2) * opacity, color.a * opacity);
 }
 
 technique ShadowDepth { pass P0 { VertexShader = compile VS_PROFILE DepthVertex(); PixelShader = compile PS_PROFILE DepthPixel(); } }

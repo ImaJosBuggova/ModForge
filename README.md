@@ -119,15 +119,18 @@ covers an 80-block radius in light space around the camera, includes batched opa
 blocks, filters shadow edges to reduce shimmer, and can be disabled in Video settings. Water and non-batched objects
 do not cast shadows. Client-side skylight spreads through openings and fades over
 eight blocks; it uses the loaded surface geometry, so lighting near unloaded chunks
-or hidden terrain is approximate. Video settings limit detailed cave and local-light
-calculations to a configurable chunk radius around the player; farther terrain uses
-uniform daylight. Sun shadow range is configured independently. The DesktopGL shader is checked in as
+or hidden terrain is approximate. Lighting uses progressively coarser samples
+throughout the render distance. Daylight changes are applied in the terrain shader
+without rebuilding meshes; distant lighting is approximate. Video > Display offers
+resolution and windowed, borderless or fullscreen modes. Linux users can select a
+GPU for the next launch and see the active OpenGL renderer; GPU offload depends on
+driver and system support. The DesktopGL shader is checked in as
 `ModForge.Client/Rendering/SunShadows.mgfxo`; regenerate it from
 `SunShadows.fx` with the MonoGame effect compiler when changing the shader
 (the compiler requires Wine on Linux).
 The strongest visible local light at each terrain-face sample also contributes a
 colored, view-dependent specular highlight, including at night. Local-light
-visibility and the light-distance limit use the same approximation as diffuse light.
+visibility and lighting LOD use the same approximation as diffuse light.
 The highlight uses the source color and intensity and fades linearly to zero at
 its radius. Bright highlights preserve the light's color, and direct sun highlights
 fade with sky visibility in caves.

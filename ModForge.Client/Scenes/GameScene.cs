@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Buffers.Binary;
 using System.Linq;
+using System.Diagnostics;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using ModForge.Client.GUI;
@@ -35,7 +36,6 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
     private FluidPrediction fluidPrediction;
     private ClientLighting lighting;
     private readonly IncomingPackets incomingPackets = new();
-    private float meshDaylight = -1f;
     public PlayerVisualFeedback VisualFeedback { get; } = new();
     public EntityManager Entities { get; private set; }
     public ItemDropTracker ItemDrops { get; } = new();
@@ -56,6 +56,12 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
     private readonly HashSet<(int x, int y, int z)> requestedChunks = new();
     private readonly HashSet<(int x, int y, int z)> loadedChunks = new();
     private readonly Queue<(int x, int y, int z)> textureRefreshChunks = new();
+    private readonly Queue<((int x, int y, int z) chunk, (int, int, int) section)> daylightRefresh = new();
+    private readonly HashSet<((int x, int y, int z) chunk, (int, int, int) section)> daylightPending = new();
+    private readonly Queue<Chunk> dirtyMeshes = new();
+    private readonly Queue<Chunk> priorityMeshes = new();
+    private readonly HashSet<Chunk> queuedMeshes = new();
+    private readonly HashSet<Chunk> queuedPriorityMeshes = new();
     private double chunkClock;
     private double areaLastProgress;
     private int areaRequestId;
@@ -66,7 +72,7 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
     private int currentRenderDistance;
     private (int x, int y, int z)? currentChunk;
     private (int x, int y, int z)? lightCenter;
-    private int lightRadius = -1;
+    private int lightRadius;
     public bool HasInitialState { get; private set; }
     public int ServerTicksPerSecond { get; private set; } = ServerTickProtocol.MaxTicksPerSecond;
 
@@ -124,17 +130,20 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
     {
         if (!ReferenceEquals(Game.Scene, this)) return;
         WorldTime.Update(gameTime.ElapsedGameTime.TotalSeconds);
-        if (Math.Abs(WorldLight - meshDaylight) >= 0.05f)
+        for (int examined = 0, refreshed = 0;
+             examined < 64 && refreshed < 2 && daylightRefresh.TryDequeue(out var pending); examined++)
         {
-            meshDaylight = WorldLight;
-            foreach (var chunk in chunks.Values) chunk.InvalidateLighting();
+            daylightPending.Remove(pending);
+            if (!chunks.TryGetValue(pending.chunk, out var chunk)) continue;
+            chunk.InvalidateLightingSection(pending.section);
+            refreshed++;
         }
         VisualFeedback.Update((float)gameTime.ElapsedGameTime.TotalSeconds);
         BlockPredictions.Update(gameTime.ElapsedGameTime.TotalSeconds);
         fluidPrediction.Update(gameTime.ElapsedGameTime.TotalSeconds);
         while (incomingPackets.TryReceive(out var packet, out var decodedChunks))
         {
-            if (packet.Code == ServerTickProtocol.Code)
+            if (packet.Code == ServerTickProtocol.Code && packet.Data.Length == ServerTickProtocol.PayloadSize)
             {
                 if (ServerTickProtocol.TryRead(packet.Data, out int ticksPerSecond))
                     ServerTicksPerSecond = ticksPerSecond;
@@ -394,14 +403,60 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
 
     internal ClientLighting.Sample LightSampleAt(Color tint, Vector3 position) =>
         lighting == null ? new(tint, Vector3.Zero, Vector3.Zero, 0f, 1f) :
-        IsLightChunk(ChunkPosition(position), lightCenter, lightRadius)
-            ? lighting.IlluminateSample(tint, position, WorldLight)
-            : new(new Color(tint.ToVector3() * WorldLight) { A = tint.A }, Vector3.Zero, Vector3.Zero, 0f, 1f);
+        lighting.IlluminateSample(tint, position, WorldLight);
 
-    private static bool IsLightChunk((int x, int y, int z) chunk, (int x, int y, int z)? center, int radius) =>
-        !center.HasValue || (Math.Abs((long)chunk.x - center.Value.x) <= radius &&
-        Math.Abs((long)chunk.y - center.Value.y) <= radius &&
-        Math.Abs((long)chunk.z - center.Value.z) <= radius);
+    internal ClientLighting.Sample MeshLightSampleAt(Vector3 position) =>
+        lighting == null ? new(Color.White, Vector3.Zero, Vector3.Zero, 0f, 1f) :
+        lighting.IlluminateSample(Color.White, position, 0f);
+    internal int LightingSampleSize((int x, int y, int z) chunk) =>
+        LightingSampleSize(chunk, lightCenter, lightRadius);
+
+    private static int LightingSampleSize((int x, int y, int z) chunk, (int x, int y, int z)? center, int radius)
+    {
+        if (!center.HasValue) return 1;
+        long distance = Math.Max(Math.Abs((long)chunk.x - center.Value.x),
+            Math.Max(Math.Abs((long)chunk.y - center.Value.y), Math.Abs((long)chunk.z - center.Value.z)));
+        int level = distance < 3 && radius > 2 ? 0 :
+            (int)Math.Min(4, Math.Max(distance / 3,
+                radius <= 2 ? (distance * 4 + radius - 1) / Math.Max(1, radius) :
+                ((distance - 2) * 4 + radius - 3) / (radius - 2)));
+        return 1 << level;
+    }
+
+    private void QueueLightingRefresh((int x, int y, int z) key, Chunk chunk)
+    {
+        foreach (var section in chunk.LightingSections)
+            if (daylightPending.Add((key, section))) daylightRefresh.Enqueue((key, section));
+    }
+
+    internal void QueueDirtyMesh(Chunk chunk, bool priority)
+    {
+        if (priority)
+        {
+            if (queuedPriorityMeshes.Add(chunk)) priorityMeshes.Enqueue(chunk);
+        }
+        else if (queuedMeshes.Add(chunk))
+            dirtyMeshes.Enqueue(chunk);
+    }
+
+    private void RefreshDirtyMeshes()
+    {
+        long start = Stopwatch.GetTimestamp();
+        for (int refreshed = 0, examined = 0; refreshed < 2 && examined < 64; examined++)
+        {
+            Chunk chunk;
+            if (priorityMeshes.TryDequeue(out chunk))
+                queuedPriorityMeshes.Remove(chunk);
+            else if (dirtyMeshes.TryDequeue(out chunk))
+                queuedMeshes.Remove(chunk);
+            else break;
+            var key = ChunkPosition(chunk.Octree.Bounds.Min);
+            if (!chunks.TryGetValue(key, out var current) || !ReferenceEquals(chunk, current)) continue;
+            if (chunk.FlushOneMeshChange()) QueueDirtyMesh(chunk, false);
+            refreshed++;
+            if (Stopwatch.GetElapsedTime(start).TotalMilliseconds >= 4) break;
+        }
+    }
 
     internal void ChunkContentsChanged(Chunk chunk)
     {
@@ -432,7 +487,10 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
         if (added != null) lighting?.Add(added);
         if (removed is IParticleEmitter removedEmitter) Particles?.RemoveEmitter(removedEmitter);
         if (added is IParticleEmitter addedEmitter) Particles?.AddEmitter(addedEmitter);
-        InvalidateLighting(new Vector3(position.x, position.y, position.z));
+        if ((removed != null && (!removed.IsTransparent || removed.Light != null)) ||
+            (added != null && (!added.IsTransparent || added.Light != null)))
+            InvalidateLighting(new Vector3(position.x, position.y, position.z));
+        if (!ChunkMesh.ChangesNeighborGeometry(removed) && !ChunkMesh.ChangesNeighborGeometry(added)) return;
         for (int dx = -1; dx <= 1; dx++)
         for (int dy = -1; dy <= 1; dy++)
         for (int dz = -1; dz <= 1; dz++)
@@ -452,8 +510,7 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
         var key = ChunkPosition(position);
         lighting?.InvalidateSky(key);
         foreach (var (otherKey, other) in chunks)
-            if (IsLightChunk(otherKey, lightCenter, lightRadius) &&
-                Math.Abs(otherKey.x - key.x) <= 1 && Math.Abs(otherKey.z - key.z) <= 1 &&
+            if (Math.Abs(otherKey.x - key.x) <= 1 && Math.Abs(otherKey.z - key.z) <= 1 &&
                 otherKey.y <= key.y + 1)
                 other.InvalidateLighting();
     }
@@ -483,7 +540,9 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
 
     public override void Draw(GameTime gameTime)
     {
+        RefreshDirtyMeshes();
         ViewFrustum.Matrix = Camera.View * Camera.Projection;
+        SunShadows.SetWorldLight(WorldLight);
         SunShadows.Render(ShadowChunks, Camera, (float)WorldTime.NormalizedTime, gameTime);
         skyRenderer.Draw(Camera, (float)WorldTime.NormalizedTime);
     }
@@ -495,6 +554,12 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
             GameSettings.TextureQualityChanged -= OnTextureQualityChanged;
             GameSettings.AmbientOcclusionChanged -= OnAmbientOcclusionChanged;
             textureRefreshChunks.Clear();
+            daylightRefresh.Clear();
+            daylightPending.Clear();
+            dirtyMeshes.Clear();
+            priorityMeshes.Clear();
+            queuedMeshes.Clear();
+            queuedPriorityMeshes.Clear();
             skyRenderer?.Dispose();
             SunShadows?.Dispose();
             ItemRenderer?.Dispose();
@@ -540,12 +605,12 @@ public partial class GameScene(ModForge modForge, bool loadInitialChunks = false
         if (double.IsFinite(elapsedSeconds) && elapsedSeconds > 0) chunkClock += elapsedSeconds;
         var position = Player.Position;
         var center = ChunkPosition(position);
-        int newLightRadius = GameSettings.Current.LightDistance;
+        int newLightRadius = Math.Clamp(GameSettings.Current.RenderDistance, WorldSettings.MinRenderDistance, WorldSettings.MaxRenderDistance);
         if (lightCenter != center || lightRadius != newLightRadius)
         {
             foreach (var (key, chunk) in chunks)
-                if (IsLightChunk(key, lightCenter, lightRadius) != IsLightChunk(key, center, newLightRadius))
-                    chunk.InvalidateLighting();
+                if (LightingSampleSize(key, lightCenter, lightRadius) != LightingSampleSize(key, center, newLightRadius))
+                    QueueLightingRefresh(key, chunk);
             lightCenter = center;
             lightRadius = newLightRadius;
             lighting.TrimSky(center, newLightRadius);

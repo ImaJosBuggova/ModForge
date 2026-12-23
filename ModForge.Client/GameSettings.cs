@@ -10,6 +10,7 @@ namespace ModForge.Client;
 
 public enum ShadowQualityLevel { None, Low, Medium, High }
 public enum TextureQualityLevel { Low, Medium, High }
+public enum WindowMode { Windowed, Borderless, Fullscreen }
 
 public class GameSettings
 {
@@ -18,24 +19,37 @@ public class GameSettings
     public const float MaxSensitivity = 0.01f;
     public const string DefaultUsername = "Player";
     public const int MaxUsernameLength = 24;
-    public const int DefaultLightDistance = 3;
-    public const int MaxLightDistance = 20;
     public const int DefaultMaxClientUps = 30;
     public const int MaxClientUpsLimit = 120;
+    public const int DefaultMaxFps = 120;
+    public static ReadOnlySpan<int> UpsOptions => [20, 30, 45];
+    public static ReadOnlySpan<int> FpsOptions => [30, 60, 120];
 
     public float MouseSensitivity { get; set; } = DefaultSensitivity;
     public int RenderDistance { get; set; } = WorldSettings.MinRenderDistance;
+    public int ResolutionWidth { get; set; } = 1920;
+    public int ResolutionHeight { get; set; } = 1080;
+    public WindowMode WindowMode { get; set; } = WindowMode.Windowed;
+    public string GraphicsDevice { get; set; } = "";
     private int maxClientUps = DefaultMaxClientUps;
     public int MaxClientUps
     {
         get => maxClientUps;
-        set => maxClientUps = Math.Clamp(value, 1, MaxClientUpsLimit);
+        set => maxClientUps = NearestRate(value, UpsOptions);
     }
-    private int lightDistance = DefaultLightDistance;
-    public int LightDistance
+    private int maxFps = DefaultMaxFps;
+    public int MaxFps
     {
-        get => lightDistance;
-        set => lightDistance = Math.Clamp(value, 0, MaxLightDistance);
+        get => maxFps;
+        set => maxFps = NearestRate(value, FpsOptions);
+    }
+
+    private static int NearestRate(int value, ReadOnlySpan<int> options)
+    {
+        int nearest = options[0];
+        foreach (int rate in options)
+            if (Math.Abs((long)value - rate) < Math.Abs((long)value - nearest)) nearest = rate;
+        return nearest;
     }
     public bool VSync { get; set; } = true;
     private bool ambientOcclusion = true;
@@ -111,7 +125,13 @@ public class GameSettings
             Current.MouseSensitivity = float.IsFinite(Current.MouseSensitivity)
                 ? Math.Clamp(Current.MouseSensitivity, MinSensitivity, MaxSensitivity) : DefaultSensitivity;
             Current.RenderDistance = Math.Clamp(Current.RenderDistance, WorldSettings.MinRenderDistance, WorldSettings.MaxRenderDistance);
-            Current.MaxClientUps = Math.Clamp(Current.MaxClientUps, 1, MaxClientUpsLimit);
+            if (Current.ResolutionWidth is < 640 or > 7680 || Current.ResolutionHeight is < 360 or > 4320)
+            {
+                Current.ResolutionWidth = 1920;
+                Current.ResolutionHeight = 1080;
+            }
+            if (!Enum.IsDefined(Current.WindowMode)) Current.WindowMode = WindowMode.Windowed;
+            Current.GraphicsDevice ??= "";
             if (!Enum.IsDefined(Current.ShadowQuality)) Current.ShadowQuality = ShadowQualityLevel.High;
             if (!Enum.IsDefined(Current.TextureQuality)) Current.TextureQuality = TextureQualityLevel.High;
             Current.Username = NormalizeUsername(Current.Username);

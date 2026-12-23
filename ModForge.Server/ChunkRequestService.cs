@@ -28,6 +28,8 @@ public sealed class ChunkRequestService
     private readonly ConditionalWeakTable<NetworkPlayer, AreaState> areas = new();
 
     private readonly record struct ChunkKey(int X, int Y, int Z);
+    private static readonly (int x, int y, int z)[] Faces =
+        [(-1, 0, 0), (1, 0, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1)];
     private readonly record struct Request(NetworkPlayer Player, ChunkKey[] Chunks, bool Bulk,
         AreaState? Area = null, int Revision = 0, int Id = 0, int Radius = 0);
     private readonly record struct SurfaceBlock(byte X, byte Y, byte Z, string Type, int Health);
@@ -223,6 +225,56 @@ public sealed class ChunkRequestService
                     ChunkId = EF.Property<int?>(block, "ChunkId") ?? 0,
                     Block = new SurfaceBlock(block.X, block.Y, block.Z, block.Type, block.Health)
                 }).ToList().ToLookup(item => item.ChunkId, item => item.Block);
+            var preparedIds = prepared.ToDictionary(item => item.chunk, item => item.id);
+            var neighborKeys = prepared.SelectMany(item => Faces.Select(face =>
+                new ChunkKey(item.chunk.X + face.x, item.chunk.Y + face.y, item.chunk.Z + face.z)))
+                .Where(key => !preparedIds.ContainsKey(key)).ToHashSet();
+            var neighborXs = neighborKeys.Select(key => key.X).Distinct().ToArray();
+            var neighborYs = neighborKeys.Select(key => key.Y).Distinct().ToArray();
+            var neighborZs = neighborKeys.Select(key => key.Z).Distinct().ToArray();
+            var neighbors = new Dictionary<ChunkKey, int>();
+            foreach (var neighbor in context.Chunks.AsNoTracking()
+                .Where(chunk => neighborXs.Contains(chunk.X) && neighborYs.Contains(chunk.Y) && neighborZs.Contains(chunk.Z))
+                .Select(chunk => new { chunk.X, chunk.Y, chunk.Z, chunk.Id }).AsEnumerable()
+                .Where(chunk => neighborKeys.Contains(new ChunkKey(chunk.X, chunk.Y, chunk.Z))))
+                neighbors.TryAdd(new ChunkKey(neighbor.X, neighbor.Y, neighbor.Z), neighbor.Id);
+            var neighborIds = neighbors.Values.ToArray();
+            var neighborSurface = context.Blocks.AsNoTracking()
+                .Where(block => neighborIds.Contains(EF.Property<int?>(block, "ChunkId")!.Value) && block.Surface)
+                .Select(block => new
+                {
+                    ChunkId = EF.Property<int?>(block, "ChunkId")!.Value,
+                    Block = new SurfaceBlock(block.X, block.Y, block.Z, block.Type, block.Health)
+                }).ToList().ToLookup(item => item.ChunkId, item => item.Block);
+            var depthPositions = prepared.ToDictionary(item => item.id, _ => new HashSet<(int x, int y, int z)>());
+            foreach (var (key, id) in preparedIds.Concat(neighbors))
+            foreach (var block in preparedIds.ContainsKey(key) ? surfaceBlocks[id] : neighborSurface[id])
+            foreach (var face in Faces)
+            {
+                int x = block.X + face.x, y = block.Y + face.y, z = block.Z + face.z;
+                var target = new ChunkKey(key.X + (x < 0 ? -1 : x >= WorldSettings.ChunkSize ? 1 : 0),
+                    key.Y + (y < 0 ? -1 : y >= WorldSettings.ChunkSize ? 1 : 0),
+                    key.Z + (z < 0 ? -1 : z >= WorldSettings.ChunkSize ? 1 : 0));
+                if (preparedIds.TryGetValue(target, out int targetId))
+                    depthPositions[targetId].Add(((x + WorldSettings.ChunkSize) % WorldSettings.ChunkSize,
+                        (y + WorldSettings.ChunkSize) % WorldSettings.ChunkSize,
+                        (z + WorldSettings.ChunkSize) % WorldSettings.ChunkSize));
+            }
+            bool MissingNeighbor(ChunkKey chunk, int x, int y, int z)
+            {
+                var key = new ChunkKey(chunk.X + x, chunk.Y + y, chunk.Z + z);
+                return !preparedIds.ContainsKey(key) && !neighbors.ContainsKey(key);
+            }
+            var depthIds = prepared.Where(item => depthPositions[item.id].Count > 0 ||
+                Faces.Any(face => MissingNeighbor(item.chunk, face.x, face.y, face.z)))
+                .Select(item => item.id).ToArray();
+            var depthBlocks = context.Blocks.AsNoTracking()
+                .Where(block => depthIds.Contains(EF.Property<int?>(block, "ChunkId")!.Value) && !block.Surface)
+                .Select(block => new
+                {
+                    ChunkId = EF.Property<int?>(block, "ChunkId")!.Value,
+                    Block = new SurfaceBlock(block.X, block.Y, block.Z, block.Type, block.Health)
+                }).ToList().ToLookup(item => item.ChunkId, item => item.Block);
             var cutoutTypes = blockRegistry.CutoutTypes;
             var emptySurfaceIds = prepared.Where(item => !surfaceBlocks.Contains(item.id))
                 .Select(item => item.id).ToArray();
@@ -249,9 +301,15 @@ public sealed class ChunkRequestService
             {
                 if (!InRange(request.Player, chunk)) continue;
                 var blocks = surfaceBlocks[chunkId].ToList();
-                var damage = blocks.Where(block => block.Health != 20 && block.Health > 0)
-                    .Select(block => new BlockInteractionService.SnapshotDamage(block.X, block.Y, block.Z, block.Type, block.Health))
-                    .ToList();
+                bool leftMissing = MissingNeighbor(chunk, -1, 0, 0), rightMissing = MissingNeighbor(chunk, 1, 0, 0);
+                bool belowMissing = MissingNeighbor(chunk, 0, -1, 0), aboveMissing = MissingNeighbor(chunk, 0, 1, 0);
+                bool backMissing = MissingNeighbor(chunk, 0, 0, -1), frontMissing = MissingNeighbor(chunk, 0, 0, 1);
+                foreach (var block in depthBlocks[chunkId])
+                    if (depthPositions[chunkId].Contains((block.X, block.Y, block.Z)) ||
+                        (block.X == 0 && leftMissing) || (block.X == WorldSettings.ChunkSize - 1 && rightMissing) ||
+                        (block.Y == 0 && belowMissing) || (block.Y == WorldSettings.ChunkSize - 1 && aboveMissing) ||
+                        (block.Z == 0 && backMissing) || (block.Z == WorldSettings.ChunkSize - 1 && frontMissing))
+                        blocks.Add(block);
                 // A chunk with no visible blocks may still contain hidden blocks next to cutouts.
                 // Check the database while holding the interaction lock, not the generation result.
                 if (cutoutTypes.Length > 0 && (blocks.Count > 0 || nonemptyChunkIds.Contains(chunkId)))
@@ -293,6 +351,9 @@ public sealed class ChunkRequestService
                     deferredEmpty.Add(chunk);
                     continue;
                 }
+                var damage = blocks.Where(block => block.Health != 20 && block.Health > 0)
+                    .Select(block => new BlockInteractionService.SnapshotDamage(block.X, block.Y, block.Z, block.Type, block.Health))
+                    .ToList();
                 var typeIndices = new Dictionary<string, byte>(StringComparer.Ordinal);
                 var typeList = new List<string>();
                 var blockData = new List<BlockData>(blocks.Count);

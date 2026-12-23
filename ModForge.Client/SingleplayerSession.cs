@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Xna.Framework;
+using ModForge.Core.Network;
 
 namespace ModForge.Client;
 
@@ -89,7 +90,7 @@ public sealed class SingleplayerSession
             var process = new Process { StartInfo = start, EnableRaisingEvents = true };
             process.OutputDataReceived += (_, args) =>
             {
-                if (args.Data == "Server started") ready.TrySetResult(true);
+                if (IsServerReadyMessage(args.Data)) ready.TrySetResult(true);
                 else if (args.Data == $"{username} is now an operator.") authorized.TrySetResult(true);
                 else if (args.Data != null) Console.WriteLine("[Local server] " + args.Data);
             };
@@ -133,6 +134,17 @@ public sealed class SingleplayerSession
             Stop();
             throw;
         }
+    }
+
+    private static bool IsServerReadyMessage(string message)
+    {
+        const string prefix = "Server started (tick limit: ";
+        const string suffix = " TPS)";
+        return message == "Server started" ||
+            (message != null && message.StartsWith(prefix, StringComparison.Ordinal) &&
+             message.EndsWith(suffix, StringComparison.Ordinal) &&
+             int.TryParse(message.AsSpan(prefix.Length, message.Length - prefix.Length - suffix.Length), out int tps) &&
+             tps is >= ServerTickProtocol.MinTicksPerSecond and <= ServerTickProtocol.MaxTicksPerSecond);
     }
 
     private static int FindPort()

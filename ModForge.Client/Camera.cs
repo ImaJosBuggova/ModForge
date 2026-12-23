@@ -39,7 +39,7 @@ public class Camera // : IGameComponent //, IUpdateable // GameComponent(modForg
 
     public float AspectRatio
     {
-        get => _fieldOfView;
+        get => _aspectRatio;
         set
         {
             _aspectRatio = value;

@@ -9,6 +9,7 @@ public abstract class Scene(ModForge modForge) : GameObject(modForge)
     public override void Initialize()
     {
         base.Initialize();
+        Camera.AspectRatio = GraphicsDevice.Viewport.AspectRatio;
         //Game.Components.Add(Camera);
     }
 

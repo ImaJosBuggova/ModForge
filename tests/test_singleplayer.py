@@ -647,6 +647,7 @@ if (Client.IsConnected || serverField.GetValue(cancelled) != null)
             save = directory / "World with spaces"
             save.mkdir()
             (save / "ModForge.Server.World.FlatWorldGen.worldgen").touch()
+            (directory / "settings.json").write_text(json.dumps({"TicksPerSecond": 1}))
             with socket.socket() as reservation:
                 for port in range(22000, 23000):
                     try:
@@ -685,6 +686,7 @@ if (Client.IsConnected || serverField.GetValue(cancelled) != null)
 using System;
 using System.Threading;
 using ModForge.Client;
+using ModForge.Core.Network;
 
 for (int attempt = 0; attempt < 2; attempt++)
 {
@@ -697,6 +699,23 @@ for (int attempt = 0; attempt < 2; attempt++)
         Thread.Sleep(10);
     }
     if (!received) throw new Exception("Initial state not received on connection " + attempt);
+    if (attempt == 0)
+    {
+        for (int x = 0; x < 4; x++)
+            if (!Client.TrySend(new NetworkPacket(1, new ChunkRequestData { X = x, Y = 10 }.Serialize())))
+                throw new Exception("Failed to send chunk request");
+        var chunks = new System.Collections.Generic.HashSet<int>();
+        var chunkDeadline = DateTime.UtcNow.AddSeconds(10);
+        while (chunks.Count < 4 && DateTime.UtcNow < chunkDeadline && Client.IsConnected)
+        {
+            if (Client.TryReceive(out var packet))
+            {
+                if (packet.Code == 1) chunks.Add(packet.AsType<ChunkData>().X);
+            }
+            else Thread.Sleep(10);
+        }
+        if (chunks.Count != 4) throw new Exception($"Only {chunks.Count} of 4 rapid chunk requests were received");
+    }
     Client.Disconnect();
     if (Client.IsConnected || Client.TryReceive(out _)) throw new Exception("Connection was not cleared");
     Thread.Sleep(200);

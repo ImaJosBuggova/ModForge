@@ -45,6 +45,8 @@ public class NetworkPlayer
 
     public bool TryAcceptPacket(byte code, int ticksPerSecond)
     {
+        if (code is 1 or ChunkBatchProtocol.RequestCode or ChunkBatchProtocol.AreaCode or
+            BlockInteractionProtocol.UnloadCode) return true;
         long now = Stopwatch.GetTimestamp();
         long interval = Math.Max(1, Stopwatch.Frequency / ticksPerSecond);
         long previous = lastPacketTicks[code];

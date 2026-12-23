@@ -158,6 +158,13 @@ public class Player(GameScene scene) : Entity(scene)
         pendingJump = false;
     }
 
+    internal void UpdateRenderCamera(double elapsedSinceUpdate)
+    {
+        if (!physicsPositionInitialized || scene.IsLoading || IsDead) return;
+        float alpha = MathHelper.Clamp(physicsClock.Alpha + (float)(elapsedSinceUpdate / PhysicsClock.Step), 0f, 1f);
+        scene.Camera.Position = Vector3.Lerp(previousPhysicsPosition, Position, alpha) + new Vector3(0, 1.8f, 0);
+    }
+
     public override void Draw(GameTime gameTime)
     {
         base.Draw(gameTime);

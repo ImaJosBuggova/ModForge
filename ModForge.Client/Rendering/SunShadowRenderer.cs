@@ -29,10 +29,13 @@ internal sealed class SunShadowRenderer : IDisposable
         using var data = new MemoryStream();
         stream.CopyTo(data);
         effect = new Effect(device, data.ToArray());
+        effect.Parameters["WorldLight"].SetValue(1f);
         map = CreateMap(allocatedQuality);
         unshadowed = new Texture2D(device, 1, 1);
         unshadowed.SetData([Color.White]);
     }
+
+    public void SetWorldLight(float worldLight) => effect.Parameters["WorldLight"].SetValue(worldLight);
 
     public void Render(IEnumerable<Chunk> chunks, Camera camera, float timeOfDay, GameTime gameTime)
     {
@@ -68,7 +71,6 @@ internal sealed class SunShadowRenderer : IDisposable
         effect.Parameters["LightViewProjection"].SetValue(light);
         effect.Parameters["ViewProjection"].SetValue(camera.View * camera.Projection);
         effect.Parameters["CameraPosition"].SetValue(camera.Position);
-        effect.Parameters["WorldLight"].SetValue(1f);
         float sunlight = MathHelper.Clamp((sun.Y - 0.03f) / 0.15f, 0f, 1f);
         effect.Parameters["SunStrength"].SetValue(sunlight);
         effect.Parameters["ShadowStrength"].SetValue(Active ? 0.55f * sunlight : 0f);

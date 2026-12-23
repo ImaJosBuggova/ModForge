@@ -50,6 +50,19 @@ dotnet run --project tests/ModActivationProbe/ModActivationProbe.csproj -p:Build
 dotnet run --project tests/PlayerPhysicsProbe/PlayerPhysicsProbe.csproj -p:BuildBaseMods=false -p:BuildLocalServer=false
 ```
 
+`FrameRateProbe/` mjeri stvarne neovisne FPS/UPS limite, provjerava prijem
+tick-rate i item-drop paketa s istim identifikatorom te testira predviđanje
+lomljenja biljke, promjene dnevnog svjetla bez obnove mesha te broj uzoraka i
+osvježavanje LOD-a rasvjete pri pomicanju i promjeni render distancea:
+
+```bash
+SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy dotnet run --project tests/FrameRateProbe/FrameRateProbe.csproj -p:BuildBaseMods=false -p:BuildLocalServer=false -- 20 120
+SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy dotnet run --project tests/FrameRateProbe/FrameRateProbe.csproj -p:BuildBaseMods=false -p:BuildLocalServer=false -- 45 30
+SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy dotnet run --project tests/FrameRateProbe/FrameRateProbe.csproj -p:BuildBaseMods=false -p:BuildLocalServer=false -- packet
+SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy dotnet run --project tests/FrameRateProbe/FrameRateProbe.csproj -p:BuildBaseMods=false -p:BuildLocalServer=false -- daylight
+SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy dotnet run --project tests/FrameRateProbe/FrameRateProbe.csproj -p:BuildBaseMods=false -p:BuildLocalServer=false -- shadow-benchmark
+```
+
 `ChunkUpdateProbe/` provjerava ažuriranje oktalnog stabla i grupiranje obnova
 mesh sekcija pri postavljanju, uklanjanju i zamjeni blokova te iscrtano kutno
 ambijentalno zatamnjenje preko granica sekcija i dijagonalnih chunkova,

@@ -30,12 +30,23 @@ using ModForge.Core;
 using ModForge.Core.Network;
 using ModForge.Server;
 
+var ready = typeof(SingleplayerSession).GetMethod("IsServerReadyMessage", BindingFlags.Static | BindingFlags.NonPublic)!;
+foreach (string line in new[] { "Server started", "Server started (tick limit: 20 TPS)" })
+    if (!(bool)ready.Invoke(null, new object[] { line })!) throw new Exception($"Startup message rejected: {line}");
+foreach (string line in new[] { "Server started (tick limit: 0 TPS)", "Server started (tick limit: 121 TPS)", "Server started unexpectedly" })
+    if ((bool)ready.Invoke(null, new object[] { line })!) throw new Exception($"Invalid startup message accepted: {line}");
 using var listener = new TcpListener(IPAddress.Loopback, 0);
 listener.Start();
 Client.Connect("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port, "Tester");
 using var socket = listener.AcceptTcpClient();
 socket.ReceiveTimeout = 5000;
 var player = new NetworkPlayer(socket);
+foreach (byte code in new byte[] { 1, ChunkBatchProtocol.RequestCode, ChunkBatchProtocol.AreaCode,
+    BlockInteractionProtocol.UnloadCode })
+    for (int i = 0; i < 10; i++)
+        if (!player.TryAcceptPacket(code, 1)) throw new Exception($"Chunk packet {code} was rate limited");
+if (!player.TryAcceptPacket(2, 1) || player.TryAcceptPacket(2, 1))
+    throw new Exception("Movement packet rate limit changed");
 var clientSocket = (TcpClient)typeof(Client).GetField("client", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
 if (!clientSocket.NoDelay || !socket.NoDelay) throw new Exception("TCP_NODELAY is not enabled");
 if (player.Stream.HandlePacket()?.Code != 0) throw new Exception("Missing login");

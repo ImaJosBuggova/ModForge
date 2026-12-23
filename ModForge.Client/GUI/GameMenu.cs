@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
@@ -16,7 +17,7 @@ public class GameMenu : GameObject
         ("Sprint", "Sprint"), ("Hit", "Attack")
     ];
     private const int Width = 620;
-    private const int Height = 650;
+    private const int Height = 700;
     private readonly bool inGame;
     private SpriteBatch spriteBatch;
     private SpriteFont font;
@@ -25,6 +26,14 @@ public class GameMenu : GameObject
     private BoolInput ambientOcclusionInput;
     private SelectInput shadowQualityInput;
     private SelectInput textureQualityInput;
+    private SelectInput clientUpsInput;
+    private SelectInput fpsInput;
+    private SelectInput resolutionInput;
+    private SelectInput windowModeInput;
+    private SelectInput gpuInput;
+    private bool displayPage;
+    private string displayError;
+    private string activeRenderer;
     private GUIPanel surface;
     private KeyboardState previousKeyboard;
     private MouseState previousMouse;
@@ -64,6 +73,7 @@ public class GameMenu : GameObject
         };
         settingsTabs.AddTab("Controls");
         settingsTabs.AddTab("Video");
+        settingsTabs.AddTab("Gameplay");
         vsyncInput = new BoolInput(this)
         {
             Bounds = new Rectangle(529, 260, 36, 36),
@@ -114,6 +124,77 @@ public class GameMenu : GameObject
             GameSettings.Current.TextureQuality = (TextureQualityLevel)textureQualityInput.SelectedValue;
             GameSettings.Save();
         };
+        clientUpsInput = new SelectInput(this) { Bounds = new Rectangle(350, 190, 215, 36), Font = font };
+        fpsInput = new SelectInput(this) { Bounds = new Rectangle(350, 525, 215, 36), Font = font };
+        foreach (int rate in GameSettings.UpsOptions)
+            clientUpsInput.Values.Add(rate.ToString(), rate);
+        foreach (int rate in GameSettings.FpsOptions)
+            fpsInput.Values.Add(rate.ToString(), rate);
+        clientUpsInput.SelectValue(GameSettings.Current.MaxClientUps.ToString());
+        fpsInput.SelectValue(GameSettings.Current.MaxFps.ToString());
+        clientUpsInput.SelectionChanged += _ =>
+        {
+            GameSettings.Current.MaxClientUps = (int)clientUpsInput.SelectedValue;
+            GameSettings.Save();
+        };
+        fpsInput.SelectionChanged += _ =>
+        {
+            GameSettings.Current.MaxFps = (int)fpsInput.SelectedValue;
+            GameSettings.Save();
+        };
+        resolutionInput = new SelectInput(this) { Bounds = new Rectangle(350, 190, 215, 36), Font = font };
+        var modes = GraphicsAdapter.DefaultAdapter.SupportedDisplayModes
+            .Select(mode => (mode.Width, mode.Height))
+            .Append((Width: GameSettings.Current.ResolutionWidth, Height: GameSettings.Current.ResolutionHeight))
+            .Append((Width: 1280, Height: 720))
+            .Append((Width: 1920, Height: 1080))
+            .Distinct().Where(mode => mode.Width >= 640 && mode.Height >= 360)
+            .OrderBy(mode => mode.Width).ThenBy(mode => mode.Height);
+        foreach (var mode in modes)
+            resolutionInput.Values.Add($"{mode.Width}x{mode.Height}", mode);
+        resolutionInput.SelectValue($"{GameSettings.Current.ResolutionWidth}x{GameSettings.Current.ResolutionHeight}");
+        resolutionInput.SelectionChanged += _ =>
+        {
+            int previousWidth = GameSettings.Current.ResolutionWidth;
+            int previousHeight = GameSettings.Current.ResolutionHeight;
+            var (width, height) = ((int, int))resolutionInput.SelectedValue;
+            GameSettings.Current.ResolutionWidth = width;
+            GameSettings.Current.ResolutionHeight = height;
+            if (!ApplyDisplay())
+            {
+                GameSettings.Current.ResolutionWidth = previousWidth;
+                GameSettings.Current.ResolutionHeight = previousHeight;
+                resolutionInput.SelectValue($"{previousWidth}x{previousHeight}");
+                RestoreDisplay();
+            }
+        };
+        windowModeInput = new SelectInput(this) { Bounds = new Rectangle(350, 250, 215, 36), Font = font };
+        windowModeInput.Values.Add("Windowed", WindowMode.Windowed);
+        windowModeInput.Values.Add("Borderless", WindowMode.Borderless);
+        windowModeInput.Values.Add("Fullscreen", WindowMode.Fullscreen);
+        windowModeInput.SelectValue(GameSettings.Current.WindowMode.ToString());
+        windowModeInput.SelectionChanged += _ =>
+        {
+            var previous = GameSettings.Current.WindowMode;
+            GameSettings.Current.WindowMode = (WindowMode)windowModeInput.SelectedValue;
+            if (!ApplyDisplay())
+            {
+                GameSettings.Current.WindowMode = previous;
+                windowModeInput.SelectValue(previous.ToString());
+                RestoreDisplay();
+            }
+        };
+        gpuInput = new SelectInput(this) { Bounds = new Rectangle(350, 310, 215, 36), Font = font };
+        foreach (var device in GraphicsSelection.Devices())
+            gpuInput.Values.Add(device.Label, device.Id);
+        var selectedGpu = gpuInput.Values.FirstOrDefault(entry => (string)entry.Value == GameSettings.Current.GraphicsDevice);
+        if (selectedGpu.Key != null) gpuInput.SelectValue(selectedGpu.Key);
+        gpuInput.SelectionChanged += _ =>
+        {
+            GameSettings.Current.GraphicsDevice = (string)gpuInput.SelectedValue;
+            GameSettings.Save();
+        };
+        activeRenderer = GraphicsSelection.ActiveRenderer();
         previousKeyboard = Keyboard.GetState();
         previousMouse = Mouse.GetState();
     }
@@ -122,10 +203,13 @@ public class GameMenu : GameObject
     {
         IsOpen = true;
         showingSettings = true;
+        displayPage = false;
         bindingAction = null;
         settingsTabs?.Select(0);
         shadowQualityInput?.SelectValue(GameSettings.Current.ShadowQuality.ToString());
         textureQualityInput?.SelectValue(GameSettings.Current.TextureQuality.ToString());
+        clientUpsInput?.SelectValue(GameSettings.Current.MaxClientUps.ToString());
+        fpsInput?.SelectValue(GameSettings.Current.MaxFps.ToString());
         if (ambientOcclusionInput != null) ambientOcclusionInput.Value = GameSettings.Current.AmbientOcclusion;
     }
 
@@ -213,13 +297,22 @@ public class GameMenu : GameObject
                 settingsTabs.HandleInput(position, leftPressed);
                 bool controlsTab = settingsTabs.SelectedIndex == 0;
                 bool videoTab = settingsTabs.SelectedIndex == 1;
-                if (videoTab)
+                if (videoTab && displayPage)
+                {
+                    if (GameSettings.Current.WindowMode != WindowMode.Borderless)
+                        resolutionInput.HandleInput(position, leftPressed);
+                    windowModeInput.HandleInput(position, leftPressed);
+                    gpuInput.HandleInput(position, leftPressed);
+                }
+                else if (videoTab)
                 {
                     vsyncInput.HandleInput(position, leftPressed);
                     ambientOcclusionInput.HandleInput(position, leftPressed);
                     shadowQualityInput.HandleInput(position, leftPressed);
                     textureQualityInput.HandleInput(position, leftPressed);
+                    fpsInput.HandleInput(position, leftPressed);
                 }
+                if (settingsTabs.SelectedIndex == 2) clientUpsInput.HandleInput(position, leftPressed);
                 var slider = new Rectangle(55, 177, 510, 30);
                 if (controlsTab && leftPressed && slider.Contains(position)) draggingSensitivity = true;
                 if (controlsTab && draggingSensitivity && mouse.LeftButton == ButtonState.Pressed)
@@ -235,59 +328,50 @@ public class GameMenu : GameObject
                 }
                 if (leftPressed)
                 {
-                    if (videoTab && new Rectangle(340, 190, 55, 36).Contains(position))
+                    if (videoTab && displayPage && new Rectangle(55, 435, 240, 46).Contains(position))
+                        displayPage = false;
+                    else if (videoTab && !displayPage && new Rectangle(340, 482, 225, 36).Contains(position))
+                        displayPage = true;
+                    else if (videoTab && !displayPage && new Rectangle(340, 190, 55, 36).Contains(position))
                     {
                         GameSettings.Current.RenderDistance = Math.Max(WorldSettings.MinRenderDistance, GameSettings.Current.RenderDistance - 1);
                         GameSettings.Save();
                     }
-                    else if (videoTab && new Rectangle(510, 190, 55, 36).Contains(position))
+                    else if (videoTab && !displayPage && new Rectangle(510, 190, 55, 36).Contains(position))
                     {
                         GameSettings.Current.RenderDistance = Math.Min(WorldSettings.MaxRenderDistance, GameSettings.Current.RenderDistance + 1);
-                        GameSettings.Save();
-                    }
-                    else if (videoTab && new Rectangle(340, 482, 55, 36).Contains(position))
-                    {
-                        GameSettings.Current.LightDistance--;
-                        GameSettings.Save();
-                    }
-                    else if (videoTab && new Rectangle(510, 482, 55, 36).Contains(position))
-                    {
-                        GameSettings.Current.LightDistance++;
-                        GameSettings.Save();
-                    }
-                    else if (videoTab && new Rectangle(340, 525, 55, 36).Contains(position))
-                    {
-                        GameSettings.Current.MaxClientUps--;
-                        Game.ApplyClientUps(GameSettings.Current.MaxClientUps);
-                        GameSettings.Save();
-                    }
-                    else if (videoTab && new Rectangle(510, 525, 55, 36).Contains(position))
-                    {
-                        GameSettings.Current.MaxClientUps++;
-                        Game.ApplyClientUps(GameSettings.Current.MaxClientUps);
                         GameSettings.Save();
                     }
                     if (controlsTab)
                         for (int index = 0; index < Actions.Length; index++)
                             if (BindingBounds(index).Contains(position)) bindingAction = Actions[index].Action;
-                    if (new Rectangle(55, 566, 240, 46).Contains(position))
+                    if (new Rectangle(55, 620, 240, 46).Contains(position))
                     {
                         GameSettings.Current.MouseSensitivity = GameSettings.DefaultSensitivity;
                         GameSettings.Current.RenderDistance = WorldSettings.MinRenderDistance;
-                        GameSettings.Current.LightDistance = GameSettings.DefaultLightDistance;
+                        GameSettings.Current.ResolutionWidth = 1920;
+                        GameSettings.Current.ResolutionHeight = 1080;
+                        GameSettings.Current.WindowMode = WindowMode.Windowed;
+                        GameSettings.Current.GraphicsDevice = "";
+                        resolutionInput.SelectValue("1920x1080");
+                        windowModeInput.SelectValue("Windowed");
+                        gpuInput.SelectValue("Automatic");
+                        ApplyDisplay();
                         GameSettings.Current.MaxClientUps = GameSettings.DefaultMaxClientUps;
-                        Game.ApplyClientUps(GameSettings.Current.MaxClientUps);
+                        GameSettings.Current.MaxFps = GameSettings.DefaultMaxFps;
                         GameSettings.Current.ShadowQuality = ShadowQualityLevel.High;
                         GameSettings.Current.TextureQuality = TextureQualityLevel.High;
                         ambientOcclusionInput.Value = true;
                         vsyncInput.Value = true;
                         shadowQualityInput.SelectValue("High");
                         textureQualityInput.SelectValue("High");
+                        clientUpsInput.SelectValue(GameSettings.Current.MaxClientUps.ToString());
+                        fpsInput.SelectValue(GameSettings.Current.MaxFps.ToString());
                         foreach (var binding in InputManager.DefaultBindings())
                             InputManager.Bindings[binding.Key] = binding.Value;
                         GameSettings.Save();
                     }
-                    if (new Rectangle(325, 566, 240, 46).Contains(position))
+                    if (new Rectangle(325, 620, 240, 46).Contains(position))
                     {
                         if (inGame) showingSettings = false;
                         else Close();
@@ -355,6 +439,23 @@ public class GameMenu : GameObject
                     DrawButton(BindingBounds(index), text);
                 }
             }
+            else if (settingsTabs.SelectedIndex == 1 && displayPage)
+            {
+                DrawText("Resolution", new Vector2(55, 200), Color.White);
+                resolutionInput.Draw(spriteBatch);
+                if (GameSettings.Current.WindowMode == WindowMode.Borderless)
+                    DrawText("Borderless uses desktop resolution", new Vector2(55, 235), Color.LightGray);
+                DrawText("Window mode", new Vector2(55, 260), Color.White);
+                windowModeInput.Draw(spriteBatch);
+                DrawText("GPU (restart)", new Vector2(55, 320), Color.White);
+                gpuInput.Draw(spriteBatch);
+                string renderer = activeRenderer;
+                while (renderer.Length > 0 && font.MeasureString("Active: " + renderer).X > 510)
+                    renderer = renderer[..^1];
+                DrawText("Active: " + renderer, new Vector2(55, 382), Color.LightGray);
+                if (displayError != null) DrawText(displayError, new Vector2(55, 410), Color.IndianRed);
+                DrawButton(new Rectangle(55, 435, 240, 46), "Video settings");
+            }
             else if (settingsTabs.SelectedIndex == 1)
             {
                 DrawText("Render distance", new Vector2(55, 200), Color.White);
@@ -369,18 +470,20 @@ public class GameMenu : GameObject
                 textureQualityInput.Draw(spriteBatch);
                 DrawText("Ambient occlusion", new Vector2(55, 440), Color.White);
                 ambientOcclusionInput.Draw(spriteBatch);
-                DrawText("Light distance", new Vector2(55, 492), Color.White);
-                DrawButton(new Rectangle(340, 482, 55, 36), "-");
-                DrawCentered(GameSettings.Current.LightDistance.ToString(), new Rectangle(400, 482, 105, 36), Color.White);
-                DrawButton(new Rectangle(510, 482, 55, 36), "+");
-                DrawText("Max client UPS", new Vector2(55, 535), Color.White);
-                DrawButton(new Rectangle(340, 525, 55, 36), "-");
-                DrawCentered(GameSettings.Current.MaxClientUps.ToString(), new Rectangle(400, 525, 105, 36), Color.White);
-                DrawButton(new Rectangle(510, 525, 55, 36), "+");
+                DrawText("Display", new Vector2(55, 492), Color.White);
+                DrawButton(new Rectangle(340, 482, 225, 36), "Display...");
+                DrawText("Max FPS", new Vector2(55, 535), Color.White);
+                fpsInput.Draw(spriteBatch);
             }
-            DrawButton(new Rectangle(55, 566, 240, 46), "Reset defaults");
-            DrawButton(new Rectangle(325, 566, 240, 46), "Back");
-            if (GameSettings.LastError != null) DrawText(GameSettings.LastError, new Vector2(55, 622), Color.IndianRed);
+
+            else if (settingsTabs.SelectedIndex == 2)
+            {
+                DrawText("Max client UPS", new Vector2(55, 200), Color.White);
+                clientUpsInput.Draw(spriteBatch);
+            }
+            DrawButton(new Rectangle(55, 620, 240, 46), "Reset defaults");
+            DrawButton(new Rectangle(325, 620, 240, 46), "Back");
+            if (GameSettings.LastError != null) DrawText(GameSettings.LastError, new Vector2(55, 674), Color.IndianRed);
         }
         else
         {
@@ -389,6 +492,35 @@ public class GameMenu : GameObject
             DrawButton(new Rectangle(110, 315, 400, 55), "Settings");
         }
         spriteBatch.End();
+    }
+
+    private bool ApplyDisplay()
+    {
+        try
+        {
+            Game.ApplyDisplaySettings();
+            displayError = null;
+            GameSettings.Save();
+            return true;
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or ArgumentException or
+            Microsoft.Xna.Framework.Graphics.NoSuitableGraphicsDeviceException)
+        {
+            displayError = "Could not apply display mode";
+            Console.Error.WriteLine($"{displayError}: {exception.Message}");
+            return false;
+        }
+    }
+
+    private void RestoreDisplay()
+    {
+        try { Game.ApplyDisplaySettings(); }
+        catch (Exception exception) when (exception is InvalidOperationException or ArgumentException or
+            Microsoft.Xna.Framework.Graphics.NoSuitableGraphicsDeviceException)
+        {
+            displayError = "Could not restore display mode";
+            Console.Error.WriteLine($"{displayError}: {exception.Message}");
+        }
     }
 
     private static string BindingName(string action)

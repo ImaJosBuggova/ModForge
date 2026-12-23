@@ -16,6 +16,9 @@ klijent ne bi prerano ponovio dugi zahtjev. Klijent pri prvom učitavanju najpri
 traži manje područje oko igrača, a zatim ostatak odabranog dosega. Površinski
 blokovi i njihovo stanje oštećenja čitaju se skupno
 za svaki paket, uz istu sinkronizaciju s promjenama svijeta.
+Uz površinu se šalje i jedan susjedni unutarnji sloj blokova, uključujući
+granice chunkova i već spremljene svjetove. Nakon kopanja novi se sloj šalje
+klijentima bez označavanja skrivenih blokova kao površinskih.
 Novogenerirani chunk sprema se u jednoj SQLite transakciji s pripremljenim
 upitom za blokove, bez pojedinačnog EF praćenja svakog bloka.
 Promjene blokova učitavaju samo okolno područje,
@@ -49,7 +52,8 @@ direktorija (`dotnet run`), ili prati upute u glavnom README-ju.
 
 `settings.json` podržava `TicksPerSecond` (1-120, zadano 20). To je gornja
 granica frekvencije ponavljanih paketa istog tipa po konekciji; prečesti paketi
-se odbacuju. Konfigurirani TPS šalje se klijentu pri prijavi kako bi i klijent
+se odbacuju. Zahtjevi za chunkove i obavijesti o njihovu uklanjanju izuzeti su
+iz TPS limita; njihovu obradu ograničava red chunk workera. Konfigurirani TPS šalje se klijentu pri prijavi kako bi i klijent
 ograničio učestalost transformacija. `/tps` prikazuje prosječan broj prihvaćenih
 transformacija igrača u sekundi po online igraču u zadnjoj sekundi te broj
 odbačenih paketa.

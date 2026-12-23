@@ -33,6 +33,9 @@ public class Chunk : GameObject
     internal void InvalidateBoundary(int dx, int dy, int dz) => mesh?.InvalidateBoundary(dx, dy, dz);
     internal void InvalidatePosition((int x, int y, int z) position) => mesh?.InvalidatePosition(position);
     internal void InvalidateLighting() => mesh?.InvalidateLighting();
+    internal IEnumerable<(int, int, int)> LightingSections => mesh?.LightingSections ?? [];
+    internal void InvalidateLightingSection((int, int, int) section) => mesh?.InvalidateLightingSection(section);
+    internal bool FlushOneMeshChange() => mesh?.FlushOneChange() ?? false;
 
     public Chunk(GameObject parent, byte[] data) : this(parent, Deserialize(data)) { }
 
@@ -109,6 +112,7 @@ public class Chunk : GameObject
         var position = new Vector3(update.X, update.Y, update.Z);
         var key = ((int)position.X, (int)position.Y, (int)position.Z);
         blocksByPosition.TryGetValue(key, out var existing);
+        if (existing == null && update.Health <= 0) return false;
         if (existing != null && update.Health > 0 &&
             (existing.GetType().FullName == update.Type || existing.GetType() == ModLoader.ResolveBlockType(update.Type)))
         {

@@ -21,7 +21,7 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
     private readonly ConditionalWeakTable<NetworkPlayer, ConcurrentDictionary<(int, int, int), byte>> sentChunks = new();
     private static readonly (int x, int y, int z)[] Faces =
         [(-1, 0, 0), (1, 0, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1)];
-    private readonly record struct ChunkBlock(byte X, byte Y, byte Z, string Type, int Health);
+    private readonly record struct ChunkBlock(byte X, byte Y, byte Z, string Type, int Health, bool Surface);
     public readonly record struct SnapshotDamage(byte X, byte Y, byte Z, string Type, int Health);
 
     public void StartFlow()
@@ -112,7 +112,7 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
         var blocks = context.Blocks.AsNoTracking()
             .Where(value => EF.Property<int?>(value, "ChunkId") == chunkId &&
                 value.Surface && value.Health != 20 && value.Health > 0)
-            .Select(value => new ChunkBlock(value.X, value.Y, value.Z, value.Type, value.Health))
+            .Select(value => new ChunkBlock(value.X, value.Y, value.Z, value.Type, value.Health, value.Surface))
             .ToArray();
         foreach (var block in blocks)
         {
@@ -226,13 +226,13 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
                 ? chunk.Blocks.Where(block => block.X + left >= minX && block.X + left <= maxX &&
                         block.Y + bottom >= minY && block.Y + bottom <= maxY &&
                         block.Z + back >= minZ && block.Z + back <= maxZ)
-                    .Select(block => new ChunkBlock(block.X, block.Y, block.Z, block.Type, block.Health))
+                    .Select(block => new ChunkBlock(block.X, block.Y, block.Z, block.Type, block.Health, block.Surface))
                 : context.Blocks.AsNoTracking()
                     .Where(block => EF.Property<int?>(block, "ChunkId") == chunk.Id &&
                         block.X >= minX - left && block.X <= maxX - left &&
                         block.Y >= minY - bottom && block.Y <= maxY - bottom &&
                         block.Z >= minZ - back && block.Z <= maxZ - back)
-                    .Select(block => new ChunkBlock(block.X, block.Y, block.Z, block.Type, block.Health))
+                    .Select(block => new ChunkBlock(block.X, block.Y, block.Z, block.Type, block.Health, block.Surface))
                     .AsEnumerable();
             var index = new Dictionary<(int, int, int), ChunkBlock>();
             foreach (var block in source)
@@ -297,6 +297,8 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
         if (request.Action == BlockInteractionProtocol.Mine && player.LastMineTicks != 0 &&
             mineTicks + mineGrace < player.LastMineTicks + mineInterval) return;
         var updates = new List<BlockInteractionUpdate>();
+        var depthUpdates = new List<BlockInteractionUpdate>();
+        var newlyExposed = new List<(int x, int y, int z)>();
         var spawnedDrops = new List<(ItemDropStateData state, long created)>();
         int miningDamage = 1;
         InventorySlot? wornTool = null;
@@ -360,8 +362,23 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
                         context.Chunks.Add(neighborChunk);
                     var neighbor = FindTracked(position);
                     if (neighbor == null) continue;
+                    if (!neighborData.Value.Surface) newlyExposed.Add(position);
                     neighbor.Surface = true;
                     updates.Add(new(position.Item1, position.Item2, position.Item3, neighbor.Type, neighbor.Health));
+                }
+                var seen = updates.Select(update => (update.X, update.Y, update.Z)).ToHashSet();
+                foreach (var exposed in newlyExposed)
+                foreach (var face in Faces)
+                {
+                    var position = (exposed.x + face.x, exposed.y + face.y, exposed.z + face.z);
+                    if (!seen.Add(position) ||
+                        Math.Abs((long)position.Item1) > BlockInteractionProtocol.MaxCoordinate ||
+                        Math.Abs((long)position.Item2) > BlockInteractionProtocol.MaxCoordinate ||
+                        Math.Abs((long)position.Item3) > BlockInteractionProtocol.MaxCoordinate) continue;
+                    var block = Find(position);
+                    if (block is not { Surface: false, Health: > 0 } ||
+                        !BlockInteractionProtocol.IsValidBlockType(block.Value.Type)) continue;
+                    depthUpdates.Add(new(position.Item1, position.Item2, position.Item3, block.Value.Type, block.Value.Health));
                 }
             }
             else updates.Add(new(target.Item1, target.Item2, target.Item3, minedBlock.Type, minedBlock.Health));
@@ -454,6 +471,17 @@ public sealed class BlockInteractionService(DbFactory dbFactory, WorldGen worldG
         {
             var update = updates[i];
             var key = ChunkOf((update.X, update.Y, update.Z));
+            Broadcast(key, update, confirm != null ? player : null);
+        }
+        foreach (var update in depthUpdates)
+        {
+            var key = ChunkOf((update.X, update.Y, update.Z));
+            if (confirm != null && WasSent(player, key))
+            {
+                try { player.Stream.SendPacket(new(BlockInteractionProtocol.UpdateCode, BlockInteractionProtocol.WriteUpdate(update))); }
+                catch (IOException exception) { Console.Error.WriteLine($"Block depth update failed: {exception.Message}"); }
+                catch (ObjectDisposedException exception) { Console.Error.WriteLine($"Block depth update failed: {exception.Message}"); }
+            }
             Broadcast(key, update, confirm != null ? player : null);
         }
         if (fluids != null && (request.Action == BlockInteractionProtocol.Place || updates[0].Health == 0))

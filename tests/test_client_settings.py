@@ -36,7 +36,12 @@ if (args[0] == "write")
     GameSettings.Rebind("Hit", MouseButton.Middle);
     GameSettings.Current.MouseSensitivity = 0.006f;
     GameSettings.Current.RenderDistance = 12;
-    GameSettings.Current.LightDistance = 4;
+    GameSettings.Current.ResolutionWidth = 1600;
+    GameSettings.Current.ResolutionHeight = 900;
+    GameSettings.Current.WindowMode = WindowMode.Borderless;
+    GameSettings.Current.GraphicsDevice = "0000:01:00.0";
+    GameSettings.Current.MaxClientUps = 45;
+    GameSettings.Current.MaxFps = 30;
     GameSettings.Current.VSync = false;
     GameSettings.Current.ShadowQuality = ShadowQualityLevel.Medium;
     GameSettings.Current.TextureQuality = TextureQualityLevel.Low;
@@ -52,7 +57,10 @@ else if (args[0] == "read")
         InputManager.Bindings["Hit"] is not MouseButton hit || hit != MouseButton.Middle ||
         Math.Abs(GameSettings.Current.MouseSensitivity - 0.006f) > 0.00001f ||
         GameSettings.Current.Username != "Builder_42" || GameSettings.Current.RenderDistance != 12 ||
-        GameSettings.Current.LightDistance != 4 || GameSettings.Current.VSync)
+        GameSettings.Current.ResolutionWidth != 1600 || GameSettings.Current.ResolutionHeight != 900 ||
+        GameSettings.Current.WindowMode != WindowMode.Borderless || GameSettings.Current.GraphicsDevice != "0000:01:00.0" ||
+        GameSettings.Current.VSync ||
+        GameSettings.Current.MaxClientUps != 45 || GameSettings.Current.MaxFps != 30)
         throw new Exception("Settings did not survive restart");
     if (GameSettings.Current.ShadowQuality != ShadowQualityLevel.Medium ||
         GameSettings.Current.TextureQuality != TextureQualityLevel.Low || GameSettings.Current.AmbientOcclusion)
@@ -62,6 +70,11 @@ else if (args[0] == "legacy")
 {
     if (GameSettings.Current.ShadowQuality != ShadowQualityLevel.None)
         throw new Exception("Legacy shadow setting was not migrated");
+}
+else if (args[0] == "rates")
+{
+    if (GameSettings.Current.MaxClientUps != 45 || GameSettings.Current.MaxFps != 120)
+        throw new Exception("Legacy rate was not normalized to available options");
 }
 else if (GameSettings.Current.RenderDistance != int.Parse(args[0]))
     throw new Exception("Render distance was not clamped");
@@ -77,16 +90,29 @@ else if (GameSettings.Current.RenderDistance != int.Parse(args[0]))
             self.assertEqual(settings["Bindings"]["MoveForward"], "Key:S")
             self.assertEqual(settings["Username"], "Builder_42")
             self.assertEqual(settings["RenderDistance"], 12)
-            self.assertEqual(settings["LightDistance"], 4)
+            self.assertEqual(settings["ResolutionWidth"], 1600)
+            self.assertEqual(settings["ResolutionHeight"], 900)
+            self.assertEqual(settings["WindowMode"], 1)
+            self.assertEqual(settings["GraphicsDevice"], "0000:01:00.0")
+            self.assertNotIn("LightDistance", settings)
+            self.assertEqual(settings["MaxClientUps"], 45)
+            self.assertEqual(settings["MaxFps"], 30)
             self.assertFalse(settings["VSync"])
             self.assertEqual(settings["ShadowQuality"], int(2))
             self.assertEqual(settings["TextureQuality"], int(0))
             self.assertFalse(settings["AmbientOcclusion"])
             subprocess.run(["dotnet", str(executable), "read"], check=True, env=environment)
+            settings["LightDistance"] = 0
+            (config / "ModForge" / "client-settings.json").write_text(json.dumps(settings))
+            subprocess.run(["dotnet", str(executable), "read"], check=True, env=environment)
             settings.pop("ShadowQuality")
             settings["SunShadows"] = False
             (config / "ModForge" / "client-settings.json").write_text(json.dumps(settings))
             subprocess.run(["dotnet", str(executable), "legacy"], check=True, env=environment)
+            settings["MaxClientUps"] = 70
+            settings["MaxFps"] = 999
+            (config / "ModForge" / "client-settings.json").write_text(json.dumps(settings))
+            subprocess.run(["dotnet", str(executable), "rates"], check=True, env=environment)
             for value, expected in ((0, 2), (999, 20)):
                 settings["RenderDistance"] = value
                 (config / "ModForge" / "client-settings.json").write_text(json.dumps(settings))

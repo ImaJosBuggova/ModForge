@@ -16,9 +16,25 @@ klijentskog UPS-a, server RTT pinga te mrežnog downloada i
 uploada u KiB/s. Mrežne brzine broje dovršene pakete i njihova zaglavlja, bez
 TCP/IP overheada; vrijednosti se osvježavaju otprilike jednom u sekundi.
 Ping zahtijeva podršku servera iste verzije; bez odgovora prikazuje se N/A.
-Klijentski update rate podešava se kroz Video postavke (`Max client UPS`,
-1-120; zadano 30) i prikazuje se kao UPS u F5 debug prikazu. Klijent ne šalje
-transformacije češće od tog limita ni od TPS-a koji server pošalje pri prijavi.
+Video postavke nude `Max FPS` (30, 60 ili 120; zadano 120), a Gameplay
+postavke `Max client UPS` (20, 30 ili 45; zadano 30). Starije vrijednosti UPS-a
+zaokružuju se na najbližu ponuđenu. F5 prikazuje stvarni FPS i UPS. Uključeni
+VSync može dodatno ograničiti broj sličica; renderiranje i update i dalje dijele
+glavnu dretvu pa se pod opterećenjem njihove stvarne brzine mogu smanjiti.
+Klijent ne šalje transformacije češće od UPS limita ni od TPS-a koji server
+pošalje pri prijavi.
+Dnevna svjetlost mijenja se u shaderu bez ponovne izrade chunk meshova.
+Promijenjene mesh sekcije obnavljaju se postupno prije renderiranja; shadow pass
+ne obnavlja sve odjednom. Dok red traje, sjene se mogu kratko osvježavati.
+Rasvjeta terena koristi render distance: blizu igrača računa se po bloku, a
+dalje se uzorci dijele u sve većim grupama, do jednog uzorka po chunku na rubu
+dosega. Prijelazi LOD-a postupno osvježavaju mesh; udaljena rasvjeta je
+približna i može izgubiti male izvore ili detalje sjena.
+Video > Display nudi rezoluciju i Windowed, Borderless ili Fullscreen.
+Borderless koristi rezoluciju radne površine. Na Linuxu se GPU može odabrati
+među dostupnim PCI uređajima; promjena zahtijeva ponovno pokretanje. Izbornik
+prikazuje i stvarni aktivni OpenGL renderer jer odabir ovisi o driveru i
+postavkama sustava. Na drugim sustavima GPU odabire operacijski sustav.
 
 U Multiplayer izborniku opcija `Local stress test` pokreće broj simuliranih
 klijenata zadan u polju `Bot count` (1-200, zadano 200), samo prema loopback

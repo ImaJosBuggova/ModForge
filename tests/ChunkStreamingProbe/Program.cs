@@ -17,6 +17,11 @@ if (args.Contains("--benchmark"))
     StreamingBenchmark.Run();
     return;
 }
+if (args.Contains("--depth"))
+{
+    DepthProbe.Run();
+    return;
+}
 
 string database = Path.GetFullPath("tests/ChunkStreamingProbe/chunk-streaming-probe.db");
 if (File.Exists(database)) throw new Exception("Probe database already exists.");
@@ -69,8 +74,8 @@ try
     }
     Check(requests.TryQueue(networkPlayer, new ChunkRequestData { X = 0, Y = 0, Z = 0 }), "request rejected");
     var changed = ReadSnapshot();
-    Check(changed.Blocks.Length == 1 && changed.TypeSet[changed.Blocks[0].T] == "Probe.Visible",
-        "snapshot ignored saved edits or included hidden blocks");
+    Check(changed.Blocks.Length == 2 && changed.TypeSet.Contains("Probe.Visible") &&
+        changed.TypeSet.Contains("Probe.Hidden"), "snapshot omitted the block behind the surface");
     var damagePacket = peer.GetStream().HandlePacket() ?? throw new Exception("damaged block update missing");
     Check(damagePacket.Code == BlockInteractionProtocol.UpdateCode &&
         BlockInteractionProtocol.TryReadUpdate(damagePacket.Data, out var damaged) &&
@@ -334,7 +339,7 @@ try
     for (int i = 0; i < count; i++)
         Check(requests.TryQueue(networkPlayer, new ChunkRequestData { X = 10 }), "generated chunk request rejected");
     for (int i = 0; i < count; i++)
-        Check(ReadSnapshot().Blocks.Length == 2, "generated snapshot omitted surface blocks");
+        Check(ReadSnapshot().Blocks.Length == 3, "generated snapshot omitted the surface depth");
     using (var context = factory.CreateDbContext())
     {
         var saved = context.Chunks.Include(chunk => chunk.Blocks).Where(chunk => chunk.X == 10 && chunk.Y == 0 && chunk.Z == 0).ToArray();
@@ -351,6 +356,7 @@ try
     Parallel.For(0, 20, i => generator.GenerateChunkBlocks(i + 10, 0, 0));
     Check(!generator.ConcurrentCalls, "loaded mod world generator was entered concurrently");
     TerrainRegression.Run();
+    DepthProbe.Run();
     Console.WriteLine("Chunk streaming probe passed");
 }
 finally

@@ -142,11 +142,13 @@ sealed class NormalMapProbe(ModForge.Client.ModForge game) : Scene(game)
         {
             Color RenderPixel(Texture2D albedo, Vector3 sun, Vector3? camera = null, Texture2D? shadowMap = null,
                 Vector3? localPosition = null, Vector3? localColor = null, float sunStrength = 1f, float radius = 10f,
-                float skyVisibility = 1f, Color? vertexColor = null)
+                float skyVisibility = 1f, Color? vertexColor = null, Color? skyColor = null,
+                float worldLight = 1f, bool terrainLighting = false)
             {
                 TerrainTestVertex Corner(float x, float y) => new(
                     normal * 0.5f + right * x + up * y, vertexColor ?? Color.White, new Vector2(x + 0.5f, 0.5f - y),
-                    new Vector4(localPosition ?? Vector3.Zero, radius), new Vector4(localColor ?? Vector3.Zero, skyVisibility));
+                    new Vector4(localPosition ?? Vector3.Zero, radius), new Vector4(localColor ?? Vector3.Zero, skyVisibility),
+                    (skyColor ?? Color.Black).ToVector3());
                 var quad = new[] { Corner(-.5f, -.5f), Corner(.5f, -.5f), Corner(.5f, .5f),
                     Corner(-.5f, -.5f), Corner(.5f, .5f), Corner(-.5f, .5f) };
                 Vector3 lightUp = Math.Abs(sun.Y) > 0.9f ? Vector3.UnitX : Vector3.UnitY;
@@ -156,7 +158,8 @@ sealed class NormalMapProbe(ModForge.Client.ModForge game) : Scene(game)
                 effect.Parameters["CameraPosition"].SetValue(camera ?? normal * 5);
                 effect.Parameters["LightViewProjection"].SetValue(
                     Matrix.CreateLookAt(sun * 100, Vector3.Zero, lightUp) * Matrix.CreateOrthographic(8, 8, 1, 200));
-                effect.Parameters["WorldLight"].SetValue(1f);
+                effect.Parameters["WorldLight"].SetValue(worldLight);
+                effect.Parameters["TerrainLighting"].SetValue(terrainLighting ? 1f : 0f);
                 effect.Parameters["ShadowStrength"].SetValue(0.55f);
                 effect.Parameters["SunStrength"].SetValue(sunStrength);
                 effect.Parameters["ShadowTexelSize"].SetValue(1f / 1024);
@@ -188,6 +191,17 @@ sealed class NormalMapProbe(ModForge.Client.ModForge game) : Scene(game)
             }
             if (normal == Vector3.UnitZ)
             {
+                var midnight = RenderPixel(flat, normal, sunStrength: 0, vertexColor: new Color(10, 10, 10),
+                    skyColor: Color.White, worldLight: 0.18f, terrainLighting: true);
+                var noon = RenderPixel(flat, normal, sunStrength: 0, vertexColor: new Color(10, 10, 10),
+                    skyColor: Color.White, worldLight: 1f, terrainLighting: true);
+                Check(noon.R > midnight.R * 3, $"Terrain daylight did not follow shader uniform: {midnight} -> {noon}");
+                var caveNight = RenderPixel(flat, normal, sunStrength: 0, vertexColor: new Color(90, 40, 10),
+                    skyColor: Color.Black, worldLight: 0.18f, terrainLighting: true);
+                var caveDay = RenderPixel(flat, normal, sunStrength: 0, vertexColor: new Color(90, 40, 10),
+                    skyColor: Color.Black, worldLight: 1f, terrainLighting: true);
+                Check(caveNight == caveDay && caveDay.R > caveDay.G,
+                    $"Daylight changed enclosed local light: {caveNight} -> {caveDay}");
                 using var metal = Solid(new Color(100, 100, 100));
                 using var material = Solid(new Color(80, 255, 128));
                 SpecularMaps.Register(metal, material);
@@ -284,19 +298,22 @@ sealed class NormalMapProbe(ModForge.Client.ModForge game) : Scene(game)
 
     }
 
-    readonly struct TerrainTestVertex(Vector3 position, Color color, Vector2 uv, Vector4 lightPositionRadius, Vector4 lightColorSky) : IVertexType
+    readonly struct TerrainTestVertex(Vector3 position, Color color, Vector2 uv, Vector4 lightPositionRadius,
+        Vector4 lightColorSky, Vector3 skyColor) : IVertexType
         {
             private readonly Vector3 position = position;
             private readonly Color color = color;
             private readonly Vector2 uv = uv;
             private readonly Vector4 lightPositionRadius = lightPositionRadius;
             private readonly Vector4 lightColorSky = lightColorSky;
+            private readonly Vector3 skyColor = skyColor;
             private static readonly VertexDeclaration Declaration = new(
                 new VertexElement(0, VertexElementFormat.Vector3, VertexElementUsage.Position, 0),
                 new VertexElement(12, VertexElementFormat.Color, VertexElementUsage.Color, 0),
                 new VertexElement(16, VertexElementFormat.Vector2, VertexElementUsage.TextureCoordinate, 0),
                 new VertexElement(24, VertexElementFormat.Vector4, VertexElementUsage.TextureCoordinate, 1),
-                new VertexElement(40, VertexElementFormat.Vector4, VertexElementUsage.TextureCoordinate, 2));
+                new VertexElement(40, VertexElementFormat.Vector4, VertexElementUsage.TextureCoordinate, 2),
+                new VertexElement(56, VertexElementFormat.Vector3, VertexElementUsage.TextureCoordinate, 3));
             VertexDeclaration IVertexType.VertexDeclaration => Declaration;
     }
 }
