@@ -61,9 +61,12 @@ foreach (int length in new[] { 0, 1, 1021, 1022, 65535 })
     expectedSent += 3 + length;
 }
 if (Client.TrafficBytes.sent != expectedSent) throw new Exception("Incorrect sent byte count");
+if (player.Stream.BytesRead != expectedSent) throw new Exception("Server-side received byte count mismatch");
 player.Stream.SendPacket(new NetworkPacket(43, new byte[1234]));
 if (!SpinWait.SpinUntil(() => Client.TrafficBytes.received == 1237, 5000))
     throw new Exception("Incorrect received byte count");
+if (player.Stream.BytesWritten != 1237) throw new Exception("Server-side sent byte count mismatch");
+if (player.TrafficBytes != ((long)expectedSent, 1237L)) throw new Exception("NetworkPlayer traffic totals mismatch");
 try
 {
     Client.TrySend(new NetworkPacket(42, new byte[65536]));

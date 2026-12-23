@@ -129,6 +129,19 @@ class ServerTrackingTests(ServerFixture):
         send_packet(alice, 30, payload)
         self.assertEqual(receive(alice, 30), payload)
 
+    def test_traffic_command(self):
+        self.server.stdin.write("/op Alice\n")
+        self.server.stdin.flush()
+        time.sleep(0.2)
+        alice, _, _ = self.connect("Alice")
+        transform(alice, 1, 2, 3)
+        sent = 3 + len("Alice") + (3 + 5 * 4) + (3 + len("/traffic"))
+        send_packet(alice, 8, b"/traffic")
+        reply = receive(alice, 0, lambda payload: b"Total:" in payload)
+        self.assertIn(b"Alice: up %d B" % sent, reply)
+        self.assertIn(b"Total: up %d B" % sent, reply)
+        self.assertIn(b"(1 online)", reply)
+
     def test_chunk_request_range_limits(self):
         alice, _, _ = self.connect("Alice")
         for coordinates in ((2, 1, 0), (20, 20, -20), (-20, -20, 20),

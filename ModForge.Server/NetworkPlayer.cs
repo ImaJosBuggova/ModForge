@@ -12,14 +12,17 @@ public class NetworkPlayer
     private readonly long[] lastPacketTicks = new long[byte.MaxValue + 1];
     public readonly int Id = Interlocked.Increment(ref nextId);
     public readonly TcpClient Client;
-    public readonly NetworkStream Stream;
+    public readonly CountingNetworkStream Stream;
     public GameContext? DbContext { get; set; }
+
+    /// <summary>Traffic of this connection: bytes received (client upload) and sent (client download).</summary>
+    public (long received, long sent) TrafficBytes => ((received: Stream.BytesRead, sent: Stream.BytesWritten));
 
     public NetworkPlayer(TcpClient client)
     {
         client.NoDelay = true;
         Client = client;
-        Stream = client.GetStream();
+        Stream = new CountingNetworkStream(client.Client);
     }
     public Player? Player { get; set; }
     public bool Connected => Client.Connected;

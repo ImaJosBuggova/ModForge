@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Globalization;
 using ModForge.Core;
 using ModForge.Core.Network;
 
@@ -28,6 +29,38 @@ public static class Server
     public static IPAddress BindAddress { get; set; } = IPAddress.Any;
     public static double CurrentTps => Volatile.Read(ref currentTps);
     public static long DroppedPackets => Interlocked.Read(ref droppedPackets);
+
+    /// <summary>Lifetime traffic of all current connections: bytes received (client upload) and sent (client download).</summary>
+    public static (long received, long sent) TrafficBytes
+    {
+        get
+        {
+            long received = 0, sent = 0;
+            foreach (var player in Players.Keys)
+            {
+                (long r, long s) = player.TrafficBytes;
+                received += r;
+                sent += s;
+            }
+            return (received, sent);
+        }
+    }
+
+    public static string FormatBytes(long bytes)
+    {
+        string[] units = ["B", "KB", "MB", "GB", "TB"];
+        double value = bytes;
+        int unit = 0;
+        while (value >= 1024 && unit + 1 < units.Length)
+        {
+            value /= 1024;
+            unit++;
+        }
+        string number = unit == 0
+            ? value.ToString("0", CultureInfo.InvariantCulture)
+            : value.ToString("0.##", CultureInfo.InvariantCulture);
+        return $"{number} {units[unit]}";
+    }
 
     static TcpListener server = new (IPAddress.Any, Settings.Port);
     private static Timer? tpsTimer;
@@ -86,6 +119,8 @@ public static class Server
             foreach (var player in Players.Keys) player.Client.Close();
             Players.Clear();
         }
+        (long received, long sent) = TrafficBytes;
+        Console.WriteLine($"Total traffic: up {FormatBytes(received)}, down {FormatBytes(sent)}");
     }
 
     public static void RecordMovementTick() => Interlocked.Increment(ref movementUpdates);
@@ -155,7 +190,8 @@ public static class Server
         }
         finally
         {
-            Console.WriteLine("Client disconnected");
+            (long up, long down) = player.TrafficBytes;
+            Console.WriteLine($"Client disconnected (traffic: up {FormatBytes(up)}, down {FormatBytes(down)})");
             try
             {
                 lock (SyncRoot)
