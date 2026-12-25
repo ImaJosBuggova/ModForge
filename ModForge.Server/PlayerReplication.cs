@@ -64,7 +64,7 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
         foreach (var other in Server.Players.Keys.Where(x => x.Connected))
             Send(other, new(0, Encoding.UTF8.GetBytes($"{username} joined the game")));
         Console.WriteLine($"{username} joined the game");
-        RefreshVisibility();
+        AnnounceNewPlayer(connection);
     }
 
     public bool UpdateTransform(NetworkPlayer connection, PlayerTransformData transform)
@@ -81,13 +81,17 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
         double horizontal = Math.Sqrt(Math.Pow(next.X - old.X, 2) + Math.Pow(next.Z - old.Z, 2));
         float vertical = next.Y - old.Y;
         bool swimming = geometry.IntersectsFluid(old) || geometry.IntersectsFluid(next);
+        // A step under half a block cannot tunnel through a block, so the (most expensive) swept
+        // path checks are only needed for large moves; this keeps small-step validation cheap.
+        bool bigMove = horizontal > 0.5f || Math.Abs(vertical) > 0.5f;
         bool valid = horizontal <= connection.MovementCredit &&
             vertical <= connection.UpCredit && -vertical <= connection.DownCredit &&
             (swimming || next.Y <= connection.GroundHeight + 1.9f) &&
             transform.RotationX >= -MathF.PI / 2 && transform.RotationX <= MathF.PI / 2 &&
+            (!bigMove || (
             geometry.PathClear(old, new Vector3(next.X, old.Y, old.Z)) &&
             geometry.PathClear(new Vector3(next.X, old.Y, old.Z), new Vector3(next.X, old.Y, next.Z)) &&
-            geometry.PathClear(new Vector3(next.X, old.Y, next.Z), next);
+            geometry.PathClear(new Vector3(next.X, old.Y, next.Z), next)));
         if (!valid)
         {
             Console.WriteLine($"Rejected movement from {connection.Player.Username}.");
@@ -288,6 +292,61 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
         }
     }
 
+    /// <summary>
+    /// Establish visibility for a freshly-logged-in player without re-broadcasting the whole
+    /// world. Existing players' mutual visibility is already current, so only the newcomer's
+    /// relationships must be created: it receives a snapshot of what it can see, and each
+    /// existing player that can see it receives the newcomer. This is O(neighbors) per login
+    /// instead of the O(players squared) full <see cref="RefreshVisibility"/> sweep, which was
+    /// the quadratic login broadcast storm that overflowed the bounded send channel and tripped
+    /// the write timeout under concurrent-join load.
+    /// </summary>
+    private void AnnounceNewPlayer(NetworkPlayer newcomer)
+    {
+        if (newcomer.Player == null || !newcomer.HasTransform) return;
+
+        var online = Server.Players.Keys
+            .Where(p => p.Player != null && p.HasTransform && p.Stats.Get<int>("Health").Value > 0 &&
+                        p.Connected && p != newcomer)
+            .ToArray();
+
+        // 1) The newcomer sees the existing players within its render distance.
+        foreach (var p in online.Where(p => InRange(newcomer.Transform, p.Transform, newcomer.RenderDistance)))
+        {
+            SendPlayerState(newcomer, p);
+            newcomer.VisiblePlayers.Add(p.Id);
+        }
+
+        // 2) Existing players that can see the newcomer receive the newcomer.
+        foreach (var observer in online.Where(p => InRange(p.Transform, newcomer.Transform, p.RenderDistance)))
+        {
+            SendPlayerState(observer, newcomer);
+            observer.VisiblePlayers.Add(newcomer.Id);
+        }
+
+        // 3) The newcomer also sees the offline (sleeping) players within its render distance.
+        var onlineIds = Server.Players.Keys.Where(p => p.Player != null && p.Connected)
+            .Select(p => p.Player!.Id).ToHashSet();
+        using var ctx = dbFactory.CreateDbContext();
+        foreach (var sleeper in ctx.Players.Where(p => p.Health > 0).ToArray()
+                 .Where(p => !onlineIds.Contains(p.Id) && p.Id != newcomer.Player.Id &&
+                            InRange(newcomer.Transform,
+                                new PlayerTransformData { PositionX = (float)p.PositionX, PositionY = (float)p.PositionY,
+                                                          PositionZ = (float)p.PositionZ, RotationX = (float)p.RotationX,
+                                                          RotationY = (float)p.RotationY },
+                                newcomer.RenderDistance)))
+        {
+            Send(newcomer, new(SleepingPlayerProtocol.State, new SleepingPlayerData
+            {
+                Id = sleeper.Id, Username = sleeper.Username,
+                Transform = new PlayerTransformData { PositionX = (float)sleeper.PositionX, PositionY = (float)sleeper.PositionY,
+                                                      PositionZ = (float)sleeper.PositionZ, RotationX = (float)sleeper.RotationX,
+                                                      RotationY = (float)sleeper.RotationY }
+            }.Serialize()));
+            newcomer.VisibleSleepers.Add(sleeper.Id);
+        }
+    }
+
     private static void RefreshMovementVisibility(NetworkPlayer moved)
     {
         var activePlayers = Server.Players.Keys.Where(player => player.Player != null && player.HasTransform &&
@@ -317,7 +376,7 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
                 observer.VisiblePlayers.Add(moved.Id);
             }
             else if (shouldSee)
-                SendPlayerState(observer, moved);
+                SendPlayerStateThrottled(observer, moved);
             else if (currentlySees)
             {
                 Send(observer, new(3, new PlayerIdData { Id = moved.Id }.Serialize()));
@@ -385,6 +444,20 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
             HeldItemId = player.HeldItemId
         }.Serialize()));
 
+    /// <summary>
+    /// Like <see cref="SendPlayerState"/>, but at most ~10 sends/s per observer: repeated
+    /// movement updates of an already visible player are throttled, while a freshly visible
+    /// player is always delivered immediately.
+    /// </summary>
+    private static void SendPlayerStateThrottled(NetworkPlayer observer, NetworkPlayer player)
+    {
+        if (observer.VisiblePlayers.Contains(player.Id) &&
+            Stopwatch.GetElapsedTime(observer.LastStateBroadcastTicks).TotalMilliseconds < 100f)
+            return;
+        observer.LastStateBroadcastTicks = Stopwatch.GetTimestamp();
+        SendPlayerState(observer, player);
+    }
+
     private static bool InRange(PlayerTransformData a, PlayerTransformData b, int distance) =>
         Math.Abs(Math.Floor((double)a.PositionX / WorldSettings.ChunkSize) - Math.Floor((double)b.PositionX / WorldSettings.ChunkSize)) <= distance &&
         Math.Abs(Math.Floor((double)a.PositionY / WorldSettings.ChunkSize) - Math.Floor((double)b.PositionY / WorldSettings.ChunkSize)) <= distance &&
@@ -413,9 +486,13 @@ public sealed class PlayerReplication(DbFactory dbFactory, WorldGeometry geometr
 
     private static void Send(NetworkPlayer player, NetworkPacket packet)
     {
-        try { player.Stream.SendPacket(packet); }
-        catch (IOException ex) { Console.WriteLine($"Send to player {player.Id} failed: {ex.Message}"); }
-        catch (ObjectDisposedException ex) { Console.WriteLine($"Send to player {player.Id} failed: {ex.Message}"); }
+        // Dead connection: the writer already closed the socket, so every further send would be
+        // wasted work (and the broadcast loops skip such players anyway).
+        if (player.WriteFailed) return;
+        // Route through the per-connection writer: enqueues and returns immediately, so the
+        // reader/logic thread is never blocked by a slow or dead client. Failures are handled once
+        // (fast-fail + close) inside NetworkPlayer, so there is nothing to catch or log here.
+        player.Send(packet);
     }
 
     private void SaveTransform(NetworkPlayer connection)

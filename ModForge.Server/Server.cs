@@ -168,6 +168,7 @@ public static class Server
     {
         try
         {
+            player.StartWriter();
             while (player.Connected)
             {
                 var packet = player.Stream.HandlePacket();
@@ -207,6 +208,7 @@ public static class Server
                 player.DbContext?.Dispose();
                 player.DbContext = null;
                 player.Client.Close();
+                player.StopWriter();
             }
         }
     }

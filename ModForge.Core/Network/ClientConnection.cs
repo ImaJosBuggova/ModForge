@@ -15,7 +15,10 @@ namespace ModForge.Core.Network;
 /// </summary>
 public sealed class ClientConnection : IDisposable
 {
-    private const int MaxQueuedPackets = 128;
+    // Large enough to absorb the login burst (weather + inventory + recipe catalog + entities +
+    // item drops + first chunk batch + all visible player states) without the listener stalling
+    // and creating backpressure against the server.
+    private const int MaxQueuedPackets = 2048;
     private readonly object sync = new();
     private readonly ConcurrentQueue<NetworkPacket> packets = new();
     private readonly SemaphoreSlim packetSlots = new(MaxQueuedPackets, MaxQueuedPackets);

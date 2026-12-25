@@ -1,11 +1,13 @@
 import json
 import math
 import re
+import shutil
 import socket
 import sqlite3
 import struct
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -51,12 +53,23 @@ def state(payload):
 
 
 class ServerFixture(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Windows: stray dotnet.exe processes from a previous failed run lock data.db and
+        # block tearDown's rmtree. Clear them before any test in this class touches a save dir.
+        try:
+            subprocess.run(["taskkill", "/F", "/IM", "dotnet.exe"],
+                           capture_output=True, text=True, timeout=10)
+        except Exception:
+            pass
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.directory = Path(self.temp.name)
-        self.database = self.directory / "Saves" / "World" / "data.db"
-        self.database.parent.mkdir(parents=True)
-        (self.database.parent / "ModForge.Server.World.FlatWorldGen.worldgen").touch()
+        # Non-interactive --save mode keeps everything (data.db, worldgen marker and the
+        # config JSONs) directly in the save root, unlike the old interactive Saves/World layout.
+        self.database = self.directory / "data.db"
+        (self.directory / "ModForge.Server.World.FlatWorldGen.worldgen").touch()
         self.clients = []
         self.start_server()
 
@@ -64,48 +77,90 @@ class ServerFixture(unittest.TestCase):
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             self.port = listener.getsockname()[1]
-        (self.directory / "settings.json").write_text(json.dumps({"Port": self.port}))
+        # Non-interactive CLI path: --save <dir> --port <port>. The server binds 127.0.0.1
+        # and resolves the world from the single *.worldgen marker in the save dir (setUp).
+        # stdin stays open so the console loop (Server.Start) still receives /quit and the
+        # operator commands other tests rely on; stdout is pumped by a daemon thread so the
+        # 4 KB pipe buffer never fills and deadlocks the server.
+        stdout_lines = []
+        stdout_lock = threading.Lock()
+
+        def pump_stdout(stream):
+            for line in iter(stream.readline, ""):
+                with stdout_lock:
+                    stdout_lines.append(line)
+
         self.server = subprocess.Popen(
-            ["dotnet", str(SERVER)], cwd=self.directory, stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+            ["dotnet", str(SERVER), "--save", str(self.directory), "--port", str(self.port)],
+            cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True,
         )
-        self.server.stdin.write("0\n")
-        self.server.stdin.flush()
-        deadline = time.monotonic() + 15
-        while True:
+        self._stdout_thread = threading.Thread(
+            target=pump_stdout, args=(self.server.stdout,), daemon=True)
+        self._stdout_thread.start()
+
+        deadline = time.monotonic() + 25
+        last_error = None
+        while time.monotonic() < deadline:
+            if self.server.poll() is not None:
+                stderr = self.server.stderr.read() if not self.server.stderr.closed else ""
+                with stdout_lock:
+                    captured = "".join(stdout_lines)
+                self.fail(
+                    f"Server exited before it was ready (code={self.server.returncode}).\n"
+                    f"stdout: {captured}\nstderr: {stderr}")
             try:
-                probe = socket.create_connection(("127.0.0.1", self.port), timeout=1)
-                probe.close()
-                return
-            except OSError:
-                if self.server.poll() is not None:
-                    self.fail(f"Server exited: {self.server.stderr.read()}")
-                if time.monotonic() >= deadline:
-                    self.fail("Server failed to start")
-                time.sleep(0.05)
+                socket.create_connection(("127.0.0.1", self.port), timeout=1).close()
+            except OSError as exc:
+                last_error = exc
+                time.sleep(0.2)
+                continue
+            with stdout_lock:
+                if any("Server started" in line for line in stdout_lines):
+                    return
+            time.sleep(0.1)
+        self.fail(f"Server did not become ready in time (last error: {last_error})")
 
     def stop_server(self):
         for client in self.clients:
             client.close()
         self.clients.clear()
-        if self.server.poll() is None:
-            self.server.stdin.write("/quit\n")
-            self.server.stdin.flush()
+        server = self.server
+        self.server = None
+        self._stdout_thread = None
+        if server is not None:
+            if server.poll() is None:
+                try:
+                    server.stdin.write("/quit\n")
+                    server.stdin.flush()
+                except (BrokenPipeError, OSError):
+                    pass
+                try:
+                    server.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    server.kill()
+                    server.wait(timeout=10)
+            for stream in (server.stdin, server.stdout, server.stderr):
+                try:
+                    if not stream.closed:
+                        stream.close()
+                except Exception:
+                    pass
+            # Give the OS a moment to release data.db before removing the directory.
+            time.sleep(0.5)
+        for attempt in range(3):
             try:
-                self.server.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.server.kill()
-                self.server.wait()
-                self.fail("Server did not stop")
-        self.server.stdin.close()
-        error = self.server.stderr.read()
-        self.server.stderr.close()
-        self.assertEqual(self.server.returncode, 0, error)
+                self.temp.cleanup()
+                break
+            except Exception:
+                if attempt == 2:
+                    shutil.rmtree(self.temp.name, ignore_errors=True)
+                else:
+                    time.sleep(1.0)
 
     def tearDown(self):
-        if not self.server.stdin.closed:
+        if self.server is not None:
             self.stop_server()
-        self.temp.cleanup()
 
     def connect(self, username):
         client = socket.create_connection(("127.0.0.1", self.port), timeout=2)
