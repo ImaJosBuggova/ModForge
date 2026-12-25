@@ -27,14 +27,13 @@
   <ItemGroup>
     <PackageReference Include="MonoGame.Framework.DesktopGL" Version="3.8.*" />
     <PackageReference Include="MonoGame.Content.Builder.Task" Version="3.8.*" />
+    <PackageReference Include="TextCopy" Version="8.0.0" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\ModForge.Core\ModForge.Core.csproj" />
   </ItemGroup>
   <Target Name="BuildBaseClientMod" AfterTargets="Build" Condition="'$(BuildBaseMods)' != 'false'">
-    <MSBuild Projects="../BaseMod/Client/Base.Client.csproj" Targets="Restore;Build"
-             RemoveProperties="OutputPath;OutDir"
-             Properties="Configuration=$(Configuration);BuildBaseMods=false;BaseModHostDirectory=$(TargetDir);BaseModOutputDirectory=$(TargetDir)Mods/Base/" />
+    <MSBuild Projects="../BaseMod/Client/Base.Client.csproj" Targets="Restore;Build" RemoveProperties="OutputPath;OutDir" Properties="Configuration=$(Configuration);BuildBaseMods=false;BaseModHostDirectory=$(TargetDir);BaseModOutputDirectory=$(TargetDir)Mods/Base/" />
   </Target>
   <Target Name="PublishBaseClientMod" AfterTargets="Publish" Condition="'$(BuildBaseMods)' != 'false'">
     <ItemGroup>
@@ -45,9 +44,7 @@
     <Copy SourceFiles="@(BaseClientModAssets)" DestinationFiles="@(BaseClientModAssets->'$(PublishDir)Mods/Base/Assets/%(RecursiveDir)%(Filename)%(Extension)')" />
   </Target>
   <Target Name="BuildLocalServer" AfterTargets="Build" Condition="'$(BuildLocalServer)' != 'false'">
-    <MSBuild Projects="../ModForge.Server/ModForge.Server.csproj" Targets="Restore;Build"
-             RemoveProperties="OutputPath;OutDir;BaseModHostDirectory;BaseModOutputDirectory"
-             Properties="Configuration=$(Configuration);BuildBaseMods=true" />
+    <MSBuild Projects="../ModForge.Server/ModForge.Server.csproj" Targets="Restore;Build" RemoveProperties="OutputPath;OutDir;BaseModHostDirectory;BaseModOutputDirectory" Properties="Configuration=$(Configuration);BuildBaseMods=true" />
   </Target>
   <Target Name="PublishLocalServer" AfterTargets="Publish" Condition="'$(BuildLocalServer)' != 'false'">
     <ItemGroup>
